@@ -1,0 +1,27 @@
+[package]
+name = "voice-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Kelvra Voice local store: SQLite DB, correction dictionary, dictation packs, transcript memory (port of db.py, dictionary.py, dictation_packs.py, transcript_memory.py)"
+
+[dependencies]
+voice-config.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+once_cell.workspace = true
+regex.workspace = true
+# Casing macros in dictionary.py use lookahead `(?=...)`, unsupported by the
+# `regex` crate; fancy-regex (already used in voice-text) is pure Rust.
+fancy-regex = "0.14"
+uuid.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

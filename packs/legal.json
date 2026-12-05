@@ -1,0 +1,304 @@
+{
+  "description": "Legal dictation: Latin maxims, STT homophone/split repairs, US spelling standard (judgment), and unambiguous formal-term abbreviations. Opt-in only; replacements preserve meaning, including identical-meaning compounds.",
+  "entries": [
+    {
+      "category": "legal",
+      "phrase": "habeus corpus",
+      "replacement": "habeas corpus"
+    },
+    {
+      "category": "legal",
+      "phrase": "pro boneo",
+      "replacement": "pro bono"
+    },
+    {
+      "category": "legal",
+      "phrase": "pro say",
+      "replacement": "pro se"
+    },
+    {
+      "category": "legal",
+      "phrase": "voir deer",
+      "replacement": "voir dire"
+    },
+    {
+      "category": "legal",
+      "phrase": "rez judicata",
+      "replacement": "res judicata"
+    },
+    {
+      "category": "legal",
+      "phrase": "starry decisis",
+      "replacement": "stare decisis"
+    },
+    {
+      "category": "legal",
+      "phrase": "menz ray",
+      "replacement": "mens rea"
+    },
+    {
+      "category": "legal",
+      "phrase": "actus rayus",
+      "replacement": "actus reus"
+    },
+    {
+      "category": "legal",
+      "phrase": "prema facie",
+      "replacement": "prima facie"
+    },
+    {
+      "category": "legal",
+      "phrase": "day novo",
+      "replacement": "de novo"
+    },
+    {
+      "category": "legal",
+      "phrase": "on bonk",
+      "replacement": "en banc"
+    },
+    {
+      "category": "legal",
+      "phrase": "amicus curie",
+      "replacement": "amicus curiae"
+    },
+    {
+      "category": "legal",
+      "phrase": "certio rari",
+      "replacement": "certiorari"
+    },
+    {
+      "category": "legal",
+      "phrase": "no low contendere",
+      "replacement": "nolo contendere"
+    },
+    {
+      "category": "legal",
+      "phrase": "pro hoc vice",
+      "replacement": "pro hac vice"
+    },
+    {
+      "category": "legal",
+      "phrase": "sua sponty",
+      "replacement": "sua sponte"
+    },
+    {
+      "category": "legal",
+      "phrase": "quantum marriott",
+      "replacement": "quantum meruit"
+    },
+    {
+      "category": "legal",
+      "phrase": "res ipsa",
+      "replacement": "res ipsa loquitur"
+    },
+    {
+      "category": "legal",
+      "phrase": "force majure",
+      "replacement": "force majeure"
+    },
+    {
+      "category": "legal",
+      "phrase": "tortoise interference",
+      "replacement": "tortious interference"
+    },
+    {
+      "category": "legal",
+      "phrase": "seize and desist",
+      "replacement": "cease and desist"
+    },
+    {
+      "category": "legal",
+      "phrase": "sup peena",
+      "replacement": "subpoena"
+    },
+    {
+      "category": "legal",
+      "phrase": "depo sition",
+      "replacement": "deposition"
+    },
+    {
+      "category": "legal",
+      "phrase": "affi davit",
+      "replacement": "affidavit"
+    },
+    {
+      "category": "legal",
+      "phrase": "motion in lemony",
+      "replacement": "motion in limine"
+    },
+    {
+      "category": "legal",
+      "phrase": "summary judgement",
+      "replacement": "summary judgment"
+    },
+    {
+      "category": "legal",
+      "phrase": "judgement",
+      "replacement": "judgment"
+    },
+    {
+      "category": "legal",
+      "phrase": "counter claim",
+      "replacement": "counterclaim"
+    },
+    {
+      "category": "legal",
+      "phrase": "cross claim",
+      "replacement": "cross-claim"
+    },
+    {
+      "category": "legal",
+      "phrase": "co counsel",
+      "replacement": "co-counsel"
+    },
+    {
+      "category": "legal",
+      "phrase": "trade mark",
+      "replacement": "trademark"
+    },
+    {
+      "category": "legal",
+      "phrase": "counter parts",
+      "replacement": "counterparts"
+    },
+    {
+      "category": "legal",
+      "phrase": "guardian ship",
+      "replacement": "guardianship"
+    },
+    {
+      "category": "legal",
+      "phrase": "conservator ship",
+      "replacement": "conservatorship"
+    },
+    {
+      "category": "legal",
+      "phrase": "sever ability",
+      "replacement": "severability"
+    },
+    {
+      "category": "legal",
+      "phrase": "liquida ted damages",
+      "replacement": "liquidated damages"
+    },
+    {
+      "category": "legal",
+      "phrase": "in junctive relief",
+      "replacement": "injunctive relief"
+    },
+    {
+      "category": "legal",
+      "phrase": "multi district litigation",
+      "replacement": "multidistrict litigation"
+    },
+    {
+      "category": "legal",
+      "phrase": "e discovery",
+      "replacement": "eDiscovery"
+    },
+    {
+      "category": "legal",
+      "phrase": "here say",
+      "replacement": "hearsay"
+    },
+    {
+      "category": "legal",
+      "phrase": "mis trial",
+      "replacement": "mistrial"
+    },
+    {
+      "category": "legal",
+      "phrase": "a rainment",
+      "replacement": "arraignment"
+    },
+    {
+      "category": "legal",
+      "phrase": "in ditement",
+      "replacement": "indictment"
+    },
+    {
+      "category": "legal",
+      "phrase": "ali money",
+      "replacement": "alimony"
+    },
+    {
+      "category": "legal",
+      "phrase": "j n o v",
+      "replacement": "JNOV"
+    },
+    {
+      "category": "legal",
+      "phrase": "judgment notwithstanding the verdict",
+      "replacement": "JNOV"
+    },
+    {
+      "category": "legal",
+      "phrase": "chapter eleven",
+      "replacement": "Chapter 11"
+    },
+    {
+      "category": "legal",
+      "phrase": "chapter seven",
+      "replacement": "Chapter 7"
+    },
+    {
+      "category": "legal",
+      "phrase": "chapter thirteen",
+      "replacement": "Chapter 13"
+    },
+    {
+      "category": "legal",
+      "phrase": "title nine",
+      "replacement": "Title IX"
+    },
+    {
+      "category": "legal",
+      "phrase": "section 230",
+      "replacement": "Section 230"
+    },
+    {
+      "category": "legal",
+      "phrase": "first amendment",
+      "replacement": "First Amendment"
+    },
+    {
+      "category": "legal",
+      "phrase": "fourth amendment",
+      "replacement": "Fourth Amendment"
+    },
+    {
+      "category": "legal",
+      "phrase": "fifth amendment",
+      "replacement": "Fifth Amendment"
+    },
+    {
+      "category": "legal",
+      "phrase": "miranda rights",
+      "replacement": "Miranda rights"
+    },
+    {
+      "category": "legal",
+      "phrase": "self incrimination",
+      "replacement": "self-incrimination"
+    },
+    {
+      "category": "legal",
+      "phrase": "no fault divorce",
+      "replacement": "no-fault divorce"
+    },
+    {
+      "category": "legal",
+      "phrase": "non disclosure agreement",
+      "replacement": "NDA"
+    },
+    {
+      "category": "legal",
+      "phrase": "intellectual property",
+      "replacement": "IP"
+    }
+  ],
+  "language": "default",
+  "name": "legal",
+  "pack_format": 1,
+  "version": "1.0.0"
+}

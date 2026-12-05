@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kelvra Voice — On-Device Continuous Dictation</title>
+  <link rel="stylesheet" href="/static/css/shared_tokens.css?v=2.3.0" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=2.3.0" />
+</head>
+<body class="claude-theme" style="background-color: #262624; color: #F5F1EA;">
+  <!-- WINDOW TOPBAR: Wordmark, Tone Switcher, Privacy -->
+  <header class="window-topbar">
+    <div class="topbar-left">
+      <span class="app-wordmark">Kelvra Voice</span>
+      <span class="product-mode-badge voice">Voice</span>
+      <span class="airgap-status-quiet" id="airgapBadge">
+        <span class="status-dot">●</span>
+        <span>Air-Gap Active</span>
+      </span>
+      <span class="wake-status-quiet" id="wakeBadge" role="status" aria-live="polite" title="On-device wake-word listener. Default off — mic stays local until the wake word fires.">
+        <span class="status-dot" id="wakeDot">○</span>
+        <span id="wakeLabel">Wake word off</span>
+      </span>
+      <span class="wake-status-quiet" id="vadBadge" role="status" aria-live="polite" title="On-device VAD auto-endpointing. Default on — utterances end on trailing silence; audio never leaves the device.">
+        <span class="status-dot" id="vadDot">●</span>
+        <span id="vadLabel">VAD auto-end on</span>
+      </span>
+    </div>
+
+    <div class="topbar-right">
+      <button class="icon-nav-btn" id="wakeToggleBtn" aria-pressed="false" title="Enable on-device wake-word listening (mic stays local until the wake word fires)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+        <span id="wakeToggleLabel">Wake word</span>
+      </button>
+      <button class="icon-nav-btn active" id="vadToggleBtn" aria-pressed="true" title="Toggle on-device VAD auto-endpointing (default on; manual start/stop stays as fallback)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l2-7 3 14 3-10 2 3h5"/></svg>
+        <span id="vadToggleLabel">VAD: on</span>
+      </button>
+      <button class="icon-nav-btn" id="btnCommandMode" title="Command Mode: Voice-driven edit of selected text (Alt+C)">
+        <svg class="lightning-outline-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#E5A93C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:middle;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span>Command Mode</span>
+        <kbd class="kbd-meta">Alt+C</kbd>
+      </button>
+      <button class="icon-nav-btn active" id="bridgeToggleBtn" title="Swarm Bridge Armed">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>
+        <span>Swarm Bridge</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- THREE-REGION LAYOUT SHELL -->
+  <div class="app-container">
+    <!-- REGION 1: LEFT SIDEBAR -->
+    <aside class="left-sidebar" id="appSidebar">
+      <!-- Primary Nav: Wispr Flow Parity Suite -->
+      <nav class="sidebar-primary-nav" id="sidebarPrimaryNav">
+        <button class="sidebar-nav-item active" id="btnNavDictation" data-view="dictation" title="Dictation (Live Speech-to-Text)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          <span class="nav-label">Dictation</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnNavNotetaker" data-view="notetaker" title="Notetaker (Meeting Notes & Action Items)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/></svg>
+          <span class="nav-label">Notetaker</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnNavInsights" data-view="insights" title="Insights (Productivity & Quota Analytics)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+          <span class="nav-label">Insights</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnNavDictionary" data-view="dictionary" title="Dictionary (Phonetic Vocabulary & Homophones)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          <span class="nav-label">Dictionary</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnNavSnippets" data-view="snippets" title="Snippets (Voice Trigger Macros & Templates)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          <span class="nav-label">Snippets</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnNavStyle" data-view="style" title="Style (Tone Customizer & App Rules)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h8M8 6v12M14 11h6M17 11v7"/></svg>
+          <span class="nav-label">Style</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnNavTransforms" data-view="transforms" title="Transforms (Concise, Summary, Grammar, Email)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72Z"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/></svg>
+          <span class="nav-label">Transforms</span>
+        </button>
+        <button class="sidebar-nav-item" id="btnNavScratchpad" data-view="scratchpad" title="Scratchpad (Continuous Voice Notepad)">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+          <span class="nav-label">Scratchpad</span>
+        </button>
+      </nav>
+
+      <!-- Sidebar Bottom: Settings & Engine Status -->
+      <div class="sidebar-bottom-actions">
+        <button class="sidebar-nav-item" id="btnNavSettings" title="Audio, Groq API Key & Privacy Settings">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="nav-label">Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- REGION 2: MAIN PANE (8 WISPR FLOW VIEWS) -->
+    <main class="main-pane" id="mainContentPane">
+
+      <!-- VIEW 1: DICTATION (Active default) -->
+      <div class="main-view-container active" id="viewDictation">
+        <div class="dictation-feed-container" id="dictationFeedContainer">
+          <!-- Main Turn Feed -->
+          <div class="conversation-thread" id="conversationThread">
+            <!-- Welcome Turn -->
+            <div class="dictation-turn">
+              <div class="turn-header">
+                <span class="app-source-icon" title="VS Code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="12" x="3" y="4" rx="2"/><line x1="2" x2="22" y1="20" y2="20"/></svg></span>
+                <span class="turn-author">EchoScribe Continuous Speech</span>
+                <span class="turn-meta">just now · Tone: Clean</span>
+              </div>
+              <div class="turn-body">
+                <h1 class="display-serif">Ready to stream speech to text.</h1>
+                <p>Hold <kbd class="kbd-meta">Space</kbd> or click the mic below to dictate into your active editor. Homophones are automatically mapped via your Personal Dictionary.</p>
+              </div>
+            </div>
+
+            <!-- Live Streaming Turn (Shown when recording) -->
+            <div class="dictation-turn live-turn" id="liveStreamingTurn" style="display: none;">
+              <div class="turn-header">
+                <span class="sunburst-icon active-rec"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg></span>
+                <span class="turn-author">Live Audio Stream</span>
+                <span class="turn-meta" id="liveStreamMeta">Listening...</span>
+              </div>
+              <div class="turn-body">
+                <div class="live-transcript-text" id="liveTranscriptText"></div>
+                <div class="replacements-applied-chips" id="liveReplacementsContainer"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Integrated Composer Area -->
+        <div class="composer-container">
+          <!-- App-Context Line (Quiet, thin, matching status philosophy) -->
+          <div class="app-context-line" id="appContextLine">
+            <span class="context-app-name" id="currentAppTarget">dictating into VS Code</span>
+            <span class="context-divider">·</span>
+            <span class="context-tone-name" id="currentToneLabel">Tone: Clean</span>
+            <span class="context-divider">·</span>
+            <span class="context-engine-name" id="currentEngineLabel">Engine: Windows Local</span>
+            <span class="context-divider">·</span>
+            <span class="context-wake" id="currentWakeLabel">Wake word off</span>
+            <span class="context-divider">·</span>
+            <span class="context-egress" id="currentEgressLabel">0 bytes egress (Air-Gapped)</span>
+          </div>
+
+          <!-- Command Mode Inline Diff Preview (Wispr Flow Edit Review) -->
+          <div class="command-diff-container" id="commandDiffContainer" style="display: none;">
+            <div class="command-diff-header">
+              <span class="diff-title-badge">
+                <svg class="lightning-outline-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#E5A93C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:middle;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                <span>Command Edit Diff</span>
+              </span>
+              <div class="diff-actions">
+                <button type="button" class="diff-action-btn cancel" id="btnDiscardCommand">Discard</button>
+                <button type="button" class="diff-action-btn accept" id="btnAcceptCommand">Accept Edit</button>
+              </div>
+            </div>
+            <div class="command-diff-body" id="commandDiffBody"></div>
+          </div>
+
+          <!-- Integrated Pill Input with Embedded Mic -->
+          <div class="composer-pill" id="composerPill">
+            <button type="button" class="composer-mic-btn" id="composerMicBtn" title="Hold Space or Click to Dictate">
+              <svg class="mic-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                <line x1="12" x2="12" y1="19" y2="22"/>
+              </svg>
+            </button>
+            <button type="button" class="composer-pause-btn" id="composerPauseBtn" title="Pause / Resume Recording" style="display: none;">
+              <svg class="pause-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="4" width="4" height="16"/>
+                <rect x="14" y="4" width="4" height="16"/>
+              </svg>
+            </button>
+            <div class="composer-placeholder" id="composerPlaceholder">
+              <span>Hold <kbd class="kbd-meta">Space</kbd> or speak a directive...</span>
+            </div>
+            <div class="composer-actions">
+              <button type="button" class="composer-action-btn" id="copyLatestBtn" title="Copy last transcript">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+              </button>
+              <button type="button" class="composer-action-btn" id="dispatchSwarmBtn" title="Dispatch to CLI Workflow Swarm">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Auto-Learned Suggestion Chips Bar -->
+          <div class="suggestions-strip" id="suggestionsStrip">
+            <span class="suggestions-label">Auto-Learned:</span>
+            <div class="suggestions-chips-row" id="suggestionsChipsRow">
+              <!-- Chips populated by app.js -->
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 2: NOTETAKER -->
+      <div class="main-view-container" id="viewNotetaker" style="display: none;">
+        <div class="view-header-bar">
+          <div class="view-header-titles">
+            <h1 class="view-title">Notetaker</h1>
+            <p class="view-subtitle">Record meetings and conversations with automated executive summaries and action items</p>
+          </div>
+          <div class="view-header-controls">
+            <button type="button" class="action-btn record-toggle-btn" id="btnNotetakerRecord">
+              <span class="rec-dot">●</span>
+              <span id="notetakerRecordLabel">Record Meeting</span>
+              <span class="timer-badge" id="notetakerTimer" style="display: none;">00:00</span>
+            </button>
+            <button type="button" class="action-btn secondary" id="btnNotetakerPaste">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
+              <span>Paste Transcript</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="notetaker-layout">
+          <!-- Left: Saved Notes List -->
+          <div class="notetaker-list-pane">
+            <div class="pane-subsearch">
+              <input type="text" id="notetakerSearchInput" placeholder="Search notes..." />
+              <button type="button" class="mini-btn" id="btnNotetakerNewNote" title="New Blank Note">+ New</button>
+            </div>
+            <div class="notetaker-notes-scroll" id="notetakerNotesList">
+              <!-- Populated dynamically by app.js -->
+            </div>
+          </div>
+
+          <!-- Right: Active Note Details Editor -->
+          <div class="notetaker-detail-pane" id="notetakerDetailPane">
+            <div class="note-detail-topbar">
+              <input type="text" class="note-title-input" id="noteTitleInput" placeholder="Meeting Title..." value="Voice Architecture & Engine Sync" />
+              <div class="note-detail-actions">
+                <button type="button" class="tool-btn" id="btnNoteCopyMd" title="Copy Markdown">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  <span>Copy Markdown</span>
+                </button>
+                <button type="button" class="tool-btn danger" id="btnNoteDelete" title="Delete Note">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="note-meta-row">
+              <span class="note-meta-badge" id="noteMetaDate">Today · 420s duration</span>
+              <span class="note-meta-badge ai-badge">Groq LPU Synthesized</span>
+            </div>
+
+            <!-- Executive Summary Card -->
+            <div class="notetaker-card">
+              <div class="card-label">Executive Summary</div>
+              <p class="summary-text" id="noteSummaryText" contenteditable="true">Reviewed Groq Cloud LPU latency optimizations and Wispr Flow sidebar parity. Confirmed sub-300ms turnaround on whisper-large-v3-turbo.</p>
+            </div>
+
+            <!-- Key Discussion Points Card -->
+            <div class="notetaker-card">
+              <div class="card-label">Key Discussion Points</div>
+              <ul class="points-list" id="notePointsList">
+                <li>Groq Whisper turbo engine yields 657ms live turnaround on local audio buffers</li>
+                <li>Wispr Flow UI parity requires 8 core views: Dictation, Notetaker, Insights, Dictionary, Snippets, Style, Transforms, Scratchpad</li>
+                <li>Air-gap privacy mode safely restricts audio egress when cloud credentials are unconfigured</li>
+              </ul>
+            </div>
+
+            <!-- Action Items Card -->
+            <div class="notetaker-card">
+              <div class="card-header-flex">
+                <span class="card-label">Action Items</span>
+                <button type="button" class="mini-text-btn" id="btnAddActionItem">+ Add Task</button>
+              </div>
+              <div class="action-items-list" id="noteActionItemsList">
+                <label class="action-item-row"><input type="checkbox" checked /> <span>Integrate rate-limit headers in HUD status badge</span></label>
+                <label class="action-item-row"><input type="checkbox" checked /> <span>Add 7-day activity bar chart to Insights view</span></label>
+                <label class="action-item-row"><input type="checkbox" /> <span>Deploy Notetaker and Transforms endpoints</span></label>
+              </div>
+            </div>
+
+            <!-- Full Audio Transcript Accordion -->
+            <details class="transcript-accordion">
+              <summary>Original Transcript</summary>
+              <div class="transcript-body" id="noteTranscriptBody" contenteditable="true">
+                Okay, let's review the voice architecture. We've verified Groq Whisper is achieving sub-second speech recognition. Next step is building out the Wispr Flow UI options so the left menu bar has all 8 intended capabilities.
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 3: INSIGHTS -->
+      <div class="main-view-container" id="viewInsights" style="display: none;">
+        <div class="view-header-bar">
+          <div class="view-header-titles">
+            <h1 class="view-title">Insights</h1>
+            <p class="view-subtitle">Real-time productivity metrics, speech efficiency, and Groq Cloud LPU headroom</p>
+          </div>
+          <button type="button" class="action-btn secondary" id="btnRefreshStats">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        <div class="insights-content-scroll">
+          <!-- 4 Stat Metric Cards Grid -->
+          <div class="insights-stats-grid">
+            <div class="insight-stat-card">
+              <div class="stat-header">
+                <span class="stat-label">Words Spoken</span>
+                <span class="stat-chip accent">+14%</span>
+              </div>
+              <div class="stat-value" id="statTotalWords">1,250</div>
+              <div class="stat-caption">Across 12 dictation sessions</div>
+            </div>
+
+            <div class="insight-stat-card">
+              <div class="stat-header">
+                <span class="stat-label">Time Saved Typing</span>
+                <span class="stat-chip success">3.2x faster</span>
+              </div>
+              <div class="stat-value" id="statTimeSaved">2.4 hrs</div>
+              <div class="stat-caption">150 WPM voice vs 40 WPM typing</div>
+            </div>
+
+            <div class="insight-stat-card">
+              <div class="stat-header">
+                <span class="stat-label">Average Pace</span>
+                <span class="stat-chip">Optimal</span>
+              </div>
+              <div class="stat-value" id="statWpm">148 WPM</div>
+              <div class="stat-caption">Fluid conversational cadence</div>
+            </div>
+
+            <div class="insight-stat-card">
+              <div class="stat-header">
+                <span class="stat-label">Active Streak</span>
+                <span class="stat-chip warning">Hot</span>
+              </div>
+              <div class="stat-value" id="statStreak">3 Days</div>
+              <div class="stat-caption">Keep dictating daily to level up</div>
+            </div>
+          </div>
+
+          <!-- 2-Column Analytics: 7-Day Activity & Groq Quota -->
+          <div class="insights-split-row">
+            <!-- 7-Day Activity Bar Chart -->
+            <div class="insights-panel-card">
+              <div class="panel-header-flex">
+                <span class="panel-title">7-Day Dictation Activity</span>
+                <span class="panel-meta">Words spoken per day</span>
+              </div>
+              <div class="activity-bars-container" id="activityBarsRow">
+                <div class="activity-bar-col"><div class="bar-fill" style="height: 35%;"></div><span class="bar-day">Mon</span><span class="bar-val">280</span></div>
+                <div class="activity-bar-col"><div class="bar-fill" style="height: 60%;"></div><span class="bar-day">Tue</span><span class="bar-val">450</span></div>
+                <div class="activity-bar-col"><div class="bar-fill" style="height: 45%;"></div><span class="bar-day">Wed</span><span class="bar-val">320</span></div>
+                <div class="activity-bar-col"><div class="bar-fill" style="height: 80%;"></div><span class="bar-day">Thu</span><span class="bar-val">610</span></div>
+                <div class="activity-bar-col"><div class="bar-fill" style="height: 95%;"></div><span class="bar-day">Fri</span><span class="bar-val">820</span></div>
+                <div class="activity-bar-col"><div class="bar-fill" style="height: 20%;"></div><span class="bar-day">Sat</span><span class="bar-val">150</span></div>
+                <div class="activity-bar-col"><div class="bar-fill active-day" style="height: 70%;"></div><span class="bar-day">Sun</span><span class="bar-val">540</span></div>
+              </div>
+            </div>
+
+            <!-- Groq LPU Quota & Turnaround -->
+            <div class="insights-panel-card">
+              <div class="panel-header-flex">
+                <span class="panel-title">Groq Cloud LPU Speed & Quota</span>
+                <span class="status-pill success" id="groqStatusPill">Live LPU Connected</span>
+              </div>
+              <div class="groq-metrics-body">
+                <div class="groq-metric-item">
+                  <div class="metric-row"><span class="metric-name">Average Turnaround</span><span class="metric-num" id="groqLatencyMetric">657 ms</span></div>
+                  <div class="meter-bar"><div class="meter-fill" style="width: 28%; background: #34D399;"></div></div>
+                  <span class="meter-sub">Fastest voice inference recorded</span>
+                </div>
+                <div class="groq-metric-item">
+                  <div class="metric-row"><span class="metric-name">Remaining Audio Seconds</span><span class="metric-num" id="groqRemainingMetric">7,140 / 7,200s</span></div>
+                  <div class="meter-bar"><div class="meter-fill" style="width: 98%; background: #E5A93C;"></div></div>
+                  <span class="meter-sub">Resets daily · Free tier headroom</span>
+                </div>
+                <div class="groq-metric-item">
+                  <div class="metric-row"><span class="metric-name">Egress Privacy State</span><span class="metric-num" id="groqPrivacyMetric">Zero Retention</span></div>
+                  <span class="meter-sub">Audio buffers discarded immediately after transcription</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Milestones Progression Tier -->
+          <div class="insights-panel-card milestone-card">
+            <div class="milestone-flex">
+              <div class="milestone-info">
+                <span class="milestone-badge" id="milestoneRankBadge">Silver Flow Master</span>
+                <h3 class="milestone-title">Next Level: Gold Flow Legend (10,000 words)</h3>
+                <p class="milestone-desc">Unlocks Adaptive Intent Reasoning, voice macro auto-triggering, and personal voice twin tuning.</p>
+              </div>
+              <div class="milestone-progress-wrap">
+                <div class="milestone-percent" id="milestonePercent">12.5%</div>
+                <div class="meter-bar large"><div class="meter-fill" id="milestoneProgressBar" style="width: 12.5%; background: var(--accent-coral);"></div></div>
+                <span class="meter-sub">1,250 / 10,000 words spoken</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 4: DICTIONARY -->
+      <div class="main-view-container" id="viewDictionary" style="display: none;">
+        <div class="view-header-bar">
+          <div class="view-header-titles">
+            <h1 class="view-title">Dictionary</h1>
+            <p class="view-subtitle">Personal spoken-to-written vocabulary, homophone corrections, and domain acronyms</p>
+          </div>
+          <button type="button" class="action-btn" id="btnDictViewAddWord">
+            <span>+ Add Word Pair</span>
+          </button>
+        </div>
+
+        <div class="dictionary-view-content">
+          <!-- Filter & Search Toolbar -->
+          <div class="dict-toolbar">
+            <div class="dict-search-wrap">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
+              <input type="text" id="dictSearchInput" placeholder="Search spoken word or replacement..." />
+            </div>
+            <div class="dict-filter-chips">
+              <button class="filter-chip active" data-filter="all">All Words</button>
+              <button class="filter-chip" data-filter="tech">Tech</button>
+              <button class="filter-chip" data-filter="code">Code</button>
+              <button class="filter-chip" data-filter="auto">Auto-Learned</button>
+            </div>
+          </div>
+
+          <!-- Add Word Drawer (collapsible) -->
+          <div class="dict-add-drawer" id="dictAddDrawer" style="display: none;">
+            <div class="drawer-header"><span>Add New Spoken Replacement</span><button type="button" class="mini-btn" id="btnCloseDictDrawer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+            <div class="drawer-inputs-row">
+              <input type="text" id="dictInputSpoken" placeholder="When I say (e.g. 'wisper')" />
+              <span class="drawer-arrow"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+              <input type="text" id="dictInputReplacement" placeholder="Replace with (e.g. 'Wispr')" />
+              <select id="dictInputCategory">
+                <option value="tech">Tech</option>
+                <option value="code">Code</option>
+                <option value="names">Names</option>
+                <option value="acronyms">Acronyms</option>
+              </select>
+              <button type="button" class="action-btn" id="btnSaveWordPair">Save</button>
+            </div>
+          </div>
+
+          <!-- Word Pairs Table -->
+          <div class="dict-table-container">
+            <table class="dict-table">
+              <thead>
+                <tr>
+                  <th>Spoken As / Sounds Like</th>
+                  <th></th>
+                  <th>Written Replacement</th>
+                  <th>Category</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="dictTableBody">
+                <!-- Dynamically populated by app.js -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 5: SNIPPETS -->
+      <div class="main-view-container" id="viewSnippets" style="display: none;">
+        <div class="view-header-bar">
+          <div class="view-header-titles">
+            <h1 class="view-title">Snippets</h1>
+            <p class="view-subtitle">Voice-activated macros. Say the spoken cue phrase during dictation to expand full templates</p>
+          </div>
+          <button type="button" class="action-btn" id="btnOpenNewSnippet">
+            <span>+ New Snippet</span>
+          </button>
+        </div>
+
+        <div class="snippets-view-content">
+          <!-- Search & Instructions -->
+          <div class="snippets-intro-strip">
+            <div class="intro-bubble">
+              <span class="intro-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg></span>
+              <span>Saying any trigger phrase (e.g. <code>!sign</code> or <code>!pr</code>) during live dictation automatically expands into the full snippet!</span>
+            </div>
+          </div>
+
+          <!-- Add Snippet Drawer (Collapsible) -->
+          <div class="snippet-drawer" id="snippetDrawer" style="display: none;">
+            <div class="drawer-header"><span>Create Voice Snippet</span><button type="button" class="mini-btn" id="btnCloseSnippetDrawer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+            <div class="snippet-drawer-form">
+              <div class="form-row">
+                <label>Spoken Trigger Cue</label>
+                <input type="text" id="snippetCueInput" placeholder="e.g. '!standup' or 'daily standup'" />
+              </div>
+              <div class="form-row">
+                <label>Expanded Template Content</label>
+                <textarea id="snippetContentInput" rows="4" placeholder="Enter full template, markdown, or code..."></textarea>
+              </div>
+              <div class="drawer-actions-right">
+                <button type="button" class="action-btn secondary" id="btnCancelSnippet">Cancel</button>
+                <button type="button" class="action-btn" id="btnSaveSnippet">Save Snippet</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Snippets Cards Grid -->
+          <div class="snippets-grid" id="snippetsGrid">
+            <!-- Populated dynamically by app.js -->
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 6: STYLE -->
+      <div class="main-view-container" id="viewStyle" style="display: none;">
+        <div class="view-header-bar">
+          <div class="view-header-titles">
+            <h1 class="view-title">Style</h1>
+            <p class="view-subtitle">Customize tone formatting, filler aggressiveness, and per-app contextual writing style</p>
+          </div>
+          <button type="button" class="action-btn secondary" id="btnSaveStyleSettings">
+            <span>Save Preferences</span>
+          </button>
+        </div>
+
+        <div class="style-view-scroll">
+          <!-- Tone Selector Cards -->
+          <div class="style-section-title">Active Dictation Tone</div>
+          <div class="tones-selection-grid" id="tonesSelectionGrid">
+            <div class="tone-card active" data-tone="clean">
+              <div class="tone-card-top">
+                <span class="tone-name">Clean & Fluid</span>
+                <span class="tone-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
+              </div>
+              <p class="tone-desc">Removes fillers, stutters, and adds natural punctuation and capitalization.</p>
+              <div class="tone-example">"I think we should schedule the release for next Tuesday."</div>
+            </div>
+
+            <div class="tone-card" data-tone="professional">
+              <div class="tone-card-top">
+                <span class="tone-name">Executive & Formal</span>
+                <span class="tone-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
+              </div>
+              <p class="tone-desc">Elevates colloquial language into polished, leadership-ready engineering prose.</p>
+              <div class="tone-example">"We recommend scheduling the deployment for next Tuesday to ensure system stability."</div>
+            </div>
+
+            <div class="tone-card" data-tone="concise">
+              <div class="tone-card-top">
+                <span class="tone-name">Direct & Concise</span>
+                <span class="tone-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
+              </div>
+              <p class="tone-desc">Strips all fluff, deliverable-focused with short, active sentences.</p>
+              <div class="tone-example">"Schedule release next Tuesday."</div>
+            </div>
+
+            <div class="tone-card" data-tone="casual">
+              <div class="tone-card-top">
+                <span class="tone-name">Casual & Conversational</span>
+                <span class="tone-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
+              </div>
+              <p class="tone-desc">Warm, natural cadence perfect for team Slack and direct messages.</p>
+              <div class="tone-example">"Hey, let's aim for Tuesday for the release rollout!"</div>
+            </div>
+
+            <div class="tone-card" data-tone="bullets">
+              <div class="tone-card-top">
+                <span class="tone-name">Structured Bullets</span>
+                <span class="tone-check"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
+              </div>
+              <p class="tone-desc">Converts speech into clean Markdown bullet points and checklists.</p>
+              <div class="tone-example">- Release deployment target: Next Tuesday</div>
+            </div>
+          </div>
+
+          <!-- Fine-Tuning Rules -->
+          <div class="style-section-title">Disfluency & Grammar Filters</div>
+          <div class="style-rules-panel">
+            <div class="rule-row">
+              <div class="rule-info">
+                <span class="rule-title">Filler Word Removal</span>
+                <span class="rule-desc">Aggressively removes "um", "uh", "you know", "basically", and "like".</span>
+              </div>
+              <select class="rule-select" id="selectFillerAggressiveness">
+                <option value="light">Light (Um / Uh only)</option>
+                <option value="full" selected>Standard (Full Disfluency)</option>
+                <option value="aggressive">Aggressive (Strip all colloquialisms)</option>
+              </select>
+            </div>
+
+            <div class="rule-row">
+              <div class="rule-info">
+                <span class="rule-title">Preserve Technical Jargon</span>
+                <span class="rule-desc">Prevents technical identifiers, HTTP verbs, and libraries from being modified.</span>
+              </div>
+              <label class="toggle-switch"><input type="checkbox" id="checkPreserveJargon" checked /><span class="slider"></span></label>
+            </div>
+
+            <div class="rule-row">
+              <div class="rule-info">
+                <span class="rule-title">Automatic Capitalization & Punctuation</span>
+                <span class="rule-desc">Infers prosody and sentence endings automatically.</span>
+              </div>
+              <label class="toggle-switch"><input type="checkbox" id="checkAutoPunctuate" checked /><span class="slider"></span></label>
+            </div>
+          </div>
+
+          <!-- App-Specific Style Routing -->
+          <div class="style-section-title">Per-Application Style Routing</div>
+          <div class="app-routing-table-wrap">
+            <table class="app-routing-table">
+              <thead>
+                <tr>
+                  <th>Application</th>
+                  <th>Target Tone</th>
+                  <th>Routing Status</th>
+                </tr>
+              </thead>
+              <tbody id="appRoutingTableBody">
+                <tr><td>Slack / Discord</td><td><select class="table-select" data-app="Slack"><option value="casual" selected>Casual & Conversational</option><option value="clean">Clean & Fluid</option></select></td><td><span class="status-chip success">Auto-Switched</span></td></tr>
+                <tr><td>Gmail / Outlook</td><td><select class="table-select" data-app="Gmail"><option value="professional" selected>Executive & Formal</option><option value="clean">Clean & Fluid</option></select></td><td><span class="status-chip success">Auto-Switched</span></td></tr>
+                <tr><td>VS Code / Cursor</td><td><select class="table-select" data-app="VS Code"><option value="clean" selected>Clean & Code-Aware</option><option value="concise">Direct & Concise</option></select></td><td><span class="status-chip success">Auto-Switched</span></td></tr>
+                <tr><td>Notion / Obsidian</td><td><select class="table-select" data-app="Notion"><option value="bullets" selected>Structured Bullets</option><option value="clean">Clean & Fluid</option></select></td><td><span class="status-chip success">Auto-Switched</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 7: TRANSFORMS -->
+      <div class="main-view-container" id="viewTransforms" style="display: none;">
+        <div class="view-header-bar">
+          <div class="view-header-titles">
+            <h1 class="view-title">Transforms</h1>
+            <p class="view-subtitle">Transform dictated speech or existing text into concise summaries, action items, or formal emails</p>
+          </div>
+        </div>
+
+        <div class="transforms-content-wrap">
+          <!-- Transform Quick Presets Pills -->
+          <div class="transform-presets-bar" id="transformPresetsBar">
+            <button class="preset-pill active" data-transform="concise">Make Concise</button>
+            <button class="preset-pill" data-transform="action_items">Extract Action Items</button>
+            <button class="preset-pill" data-transform="summary">Executive Summary</button>
+            <button class="preset-pill" data-transform="grammar">Fix Grammar</button>
+            <button class="preset-pill" data-transform="slack">Slack Message</button>
+            <button class="preset-pill" data-transform="email">Professional Email</button>
+            <button class="preset-pill" data-transform="code">Code Spec</button>
+          </div>
+
+          <!-- Split Screen: Input vs Transformed -->
+          <div class="transforms-split-view">
+            <!-- Source Pane -->
+            <div class="transform-pane">
+              <div class="pane-header-row">
+                <span class="pane-title">Input Source</span>
+                <div class="pane-actions">
+                  <button type="button" class="mini-tool-btn" id="btnTransformVoiceInput" title="Dictate with Mic">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                    <span>Voice Input</span>
+                  </button>
+                  <button type="button" class="mini-tool-btn" id="btnTransformClear">Clear</button>
+                </div>
+              </div>
+              <textarea class="transform-textarea" id="transformSourceInput" placeholder="Speak or paste text to transform... e.g. 'Hey so basically we need to update the database schema before Friday and make sure Athul reviews the PR'"></textarea>
+              <div class="pane-footer-row">
+                <span class="word-counter" id="transformSourceWords">0 words</span>
+                <button type="button" class="action-btn" id="btnExecuteTransform">
+                  <span>Run Transform <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Output Pane -->
+            <div class="transform-pane result-pane">
+              <div class="pane-header-row">
+                <span class="pane-title">Transformed Result</span>
+                <div class="pane-actions">
+                  <button type="button" class="mini-tool-btn" id="btnCopyTransformResult">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                    <span>Copy</span>
+                  </button>
+                  <button type="button" class="mini-tool-btn primary" id="btnApplyTransformToDictation">Apply to Dictation</button>
+                </div>
+              </div>
+              <div class="transform-result-box" id="transformResultBox" contenteditable="true">
+                <span class="result-placeholder">Transformed output will appear here with instant turnaround...</span>
+              </div>
+              <div class="pane-footer-row">
+                <span class="word-counter" id="transformResultWords">0 words</span>
+                <span class="reduction-badge" id="transformReductionBadge">0% reduction</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 8: SCRATCHPAD -->
+      <div class="main-view-container" id="viewScratchpad" style="display: none;">
+        <div class="view-header-bar">
+          <div class="view-header-titles">
+            <h1 class="view-title">Scratchpad</h1>
+            <p class="view-subtitle">Distraction-free continuous voice canvas for brain dumps, thoughts, and drafting</p>
+          </div>
+          <div class="scratchpad-header-actions">
+            <button type="button" class="action-btn record-toggle-btn" id="btnScratchpadRecord">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+              <span id="scratchpadRecordLabel">Voice Dictate</span>
+            </button>
+            <button type="button" class="action-btn secondary" id="btnScratchpadCopy">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+              <span>Copy All</span>
+            </button>
+            <button type="button" class="action-btn secondary" id="btnScratchpadExport">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Export .md</span>
+            </button>
+            <button type="button" class="action-btn secondary" id="btnScratchpadClear">
+              <span>Clear</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="scratchpad-workspace">
+          <!-- Stats Metabar -->
+          <div class="scratchpad-stats-bar">
+            <span class="sp-stat"><strong id="spWordsCount">0</strong> words</span>
+            <span class="sp-stat-divider">·</span>
+            <span class="sp-stat"><strong id="spCharsCount">0</strong> characters</span>
+            <span class="sp-stat-divider">·</span>
+            <span class="sp-stat"><strong id="spReadTime">0 min</strong> read</span>
+            <span class="sp-spacer"></span>
+            <span class="sp-save-status" id="spSaveStatus">● Saved locally to device</span>
+          </div>
+
+          <!-- Distraction-free full canvas -->
+          <textarea class="scratchpad-canvas" id="scratchpadTextarea" placeholder="Start speaking or typing your thoughts here... Scratchpad persists your thoughts automatically so nothing is ever lost."></textarea>
+        </div>
+      </div>
+
+    </main>
+
+    <!-- REGION 3: UNIVERSAL RIGHT PANEL (Personal Dictionary & Details) -->
+    <aside class="right-panel" id="rightArtifactPanel">
+      <!-- Universal Header Bar -->
+      <div class="artifact-header">
+        <div class="artifact-header-left">
+          <div class="artifact-view-toggle" id="artifactViewToggle">
+            <button class="view-toggle-btn active" id="btnArtifactCorrected" title="Corrected View">Corrected</button>
+            <button class="view-toggle-btn" id="btnArtifactRaw" title="Raw Code / Diff">Raw</button>
+          </div>
+          <span class="artifact-title" id="artifactTitle">Personal Dictionary</span>
+          <span class="artifact-type-badge" id="artifactBadge">· DICT</span>
+        </div>
+
+        <div class="artifact-header-right">
+          <button class="artifact-tool-btn" id="btnArtifactCopy" title="Copy Dictionary">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            <span>Copy</span>
+          </button>
+          <button class="artifact-tool-btn icon-only close-btn" id="btnArtifactClose" title="Close Panel"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        </div>
+      </div>
+
+      <!-- Universal Artifact Content Body -->
+      <div class="artifact-body" id="artifactContentBody">
+        <!-- Dictionary entries, editor form, and JSON view populated by app.js -->
+      </div>
+    </aside>
+  </div>
+
+  <!-- Command Palette Modal (⌘K) -->
+  <div class="palette-overlay" id="paletteOverlay">
+    <div class="palette-modal">
+      <div class="palette-search-row">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>
+        <input type="text" id="paletteSearchInput" placeholder="Type a tone, snippet, or dictionary action..." autocomplete="off" />
+        <kbd class="kbd-meta">ESC</kbd>
+      </div>
+
+      <div class="palette-sections">
+        <!-- Tones Group -->
+        <div class="palette-group">
+          <div class="group-title">Wispr Flow Tones</div>
+          <div class="group-items">
+            <div class="palette-item active" data-action="set-tone" data-value="clean">
+              <span class="item-title">Clean & Fluid</span>
+              <span class="item-desc">Removes fillers, standard punctuation & capitalization</span>
+            </div>
+            <div class="palette-item" data-action="set-tone" data-value="professional">
+              <span class="item-title">Executive & Formal</span>
+              <span class="item-desc">Polishes colloquialisms into professional engineering language</span>
+            </div>
+            <div class="palette-item" data-action="set-tone" data-value="bullets">
+              <span class="item-title">Structured Bullets</span>
+              <span class="item-desc">Breaks sentences into clean Markdown bullet items</span>
+            </div>
+            <div class="palette-item" data-action="set-tone" data-value="code">
+              <span class="item-title">Code & Technical</span>
+              <span class="item-desc">Formats HTTP methods, status codes, and identifiers</span>
+            </div>
+            <div class="palette-item" data-action="set-tone" data-value="raw">
+              <span class="item-title">Verbatim Raw</span>
+              <span class="item-desc">Unaltered speech recognition stream with zero post-processing</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Snippets Group -->
+        <div class="palette-group">
+          <div class="group-title">Snippets & Macros</div>
+          <div class="group-items">
+            <div class="palette-item" data-action="insert-snippet" data-value="!pr">
+              <span class="item-title">!pr</span>
+              <span class="item-desc">Pull Request template with Description and Testing blocks</span>
+            </div>
+            <div class="palette-item" data-action="insert-snippet" data-value="!todo">
+              <span class="item-title">!todo</span>
+              <span class="item-desc">Markdown action item task check-box</span>
+            </div>
+            <div class="palette-item" data-action="insert-snippet" data-value="!sign">
+              <span class="item-title">!sign</span>
+              <span class="item-desc">Professional email sign-off signature</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dictionary Actions Group -->
+        <div class="palette-group">
+          <div class="group-title">Dictionary Actions</div>
+          <div class="group-items">
+            <div class="palette-item" data-action="open-dictionary">
+              <span class="item-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:-2px; margin-right:6px;"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>Open Personal Dictionary</span>
+              <span class="item-desc">View and edit spoken homophone technical replacements</span>
+            </div>
+            <div class="palette-item" data-action="toggle-local-only">
+              <span class="item-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:-2px; margin-right:6px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Toggle Air-Gap / Local-Only Mode</span>
+              <span class="item-desc">Guarantee 0 network egress by restricting to on-device models</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Talkback Audio Playback Element -->
+  <audio id="talkbackAudioPlayer" style="display: none;" preload="none"></audio>
+  <script src="/static/js/barge_in.js?v=2.3.0"></script>
+  <script src="/static/js/partials_stream.js?v=2.3.0"></script>
+  <script src="/static/js/app.js?v=2.3.0"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "active_tone": "clean",
+  "filler_filter": "full",
+  "preserve_jargon": true,
+  "auto_punctuate": true,
+  "app_profiles": {
+    "Slack": "casual",
+    "Discord": "casual",
+    "Gmail": "professional",
+    "Outlook": "professional",
+    "VS Code": "code",
+    "Cursor": "code",
+    "Notion": "bullets",
+    "Obsidian": "clean"
+  }
+}

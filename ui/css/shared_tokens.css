@@ -1,0 +1,110 @@
+/* ==========================================================================
+   EchoScribe Design Tokens — Claude.ai Visual System
+   Imports and mirrors CLI Workflow exact color tokens.
+   Warm charcoal neutrals (#262624, #1E1E1C, #1A1918), terracotta brand accent (#D97757),
+   and warm cream text (#F5F1EA).
+   ========================================================================== */
+
+@import url('https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+  /* Canvas & Warm Charcoal Surfaces */
+  --bg-canvas: #262624;          /* Main conversation / thread surface */
+  --bg-sidebar: #1E1E1C;         /* Seamless left sidebar and right panel */
+  --bg-panel: #1A1918;           /* Slightly darker right-panel surface */
+  --bg-elevated: #2E2D2A;        /* Subtle hover/active row highlight */
+  --bg-hover: #33312D;           /* Slightly lighter row hover */
+  --bg-active: #3A3834;          /* Active selection fill */
+  --bg-input: #1E1E1C;           /* Input bar pill background */
+
+  /* Aliases guaranteeing 100% identical rendering across CLI Workflow & EchoScribe */
+  --bg-primary: #262624;         /* Matches --bg-canvas */
+  --bg-secondary: #1E1E1C;       /* Matches --bg-sidebar */
+  --bg-tertiary: #2E2D2A;        /* Matches --bg-elevated */
+
+  /* Hairline Borders (Subtle, never boxy) */
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-subtle: #333230;
+  --border-strong: #45433F;
+  --border-focus: #D97757;
+  --border-visible: rgba(255, 255, 255, 0.08);
+
+  /* Typography Pairing: Editorial Serif + Clean Humanist Sans */
+  --font-serif: 'Lora', 'Source Serif 4', Georgia, serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', Consolas, monospace;
+
+  /* Type Scale */
+  --text-xs: 0.75rem;      /* 12px - timestamps, tags, metadata */
+  --text-sm: 0.8125rem;    /* 13px - secondary text, sidebar labels */
+  --text-base: 0.875rem;   /* 14px - body copy, conversation turns */
+  --text-md: 1rem;         /* 16px - subheadings, artifacts headers */
+  --text-lg: 1.1875rem;    /* 19px - section titles */
+  --text-xl: 1.375rem;     /* 22px - display headings */
+  --text-2xl: 1.625rem;    /* 26px - modal titles */
+
+  /* Text Colors: Warm Off-White & Muted Beige */
+  --text-primary: #F5F1EA;       /* Warm cream off-white */
+  --text-secondary: #A39E93;     /* Muted warm gray-beige */
+  --text-tertiary: #736F66;      /* Subdued metadata */
+  --text-disabled: #54514B;      /* Inactive items */
+
+  /* Brand Accent: Single Terracotta / Warm Coral */
+  --accent: #D97757;
+  --accent-hover: #E08567;
+  --accent-muted: rgba(217, 119, 87, 0.14);
+  --accent-coral: #D97757;
+  --accent-coral-hover: #E08567;
+  --accent-coral-subtle: rgba(217, 119, 87, 0.14);
+  --accent-coral-border: rgba(217, 119, 87, 0.35);
+
+  /* Semantic Status Dots (Quiet, small dots — no big colored badges) */
+  --success: #34D399;
+  --color-success: #34D399;
+  --color-success-dot: #10B981;
+  --warning: #F59E0B;
+  --color-warning-dot: #F59E0B;
+  --error: #EF4444;
+  --color-danger-dot: #EF4444;
+  --color-info-dot: #60A5FA;
+
+  /* Spacing Scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Radius */
+  --radius-xs: 3px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 9999px;
+
+  /* Transitions */
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --ease: ease;
+}
+
+/* ==========================================================================
+   GLOBAL SCROLLBAR ERADICATION (Zero visible scrollbars anywhere in UI)
+   ========================================================================== */
+*,
+*::before,
+*::after {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+::-webkit-scrollbar,
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}

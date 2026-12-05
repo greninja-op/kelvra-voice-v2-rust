@@ -1,0 +1,299 @@
+{
+  "description": "Clinical dictation: imaging orders, lab panels, unit abbreviations, standard note abbreviations, brand capitalizations, and STT-split drug/condition repairs. Opt-in only; abbreviations map formal terms to their clinical standard with identical meaning.",
+  "entries": [
+    {
+      "category": "medical",
+      "phrase": "c t scan",
+      "replacement": "CT scan"
+    },
+    {
+      "category": "medical",
+      "phrase": "cat scan",
+      "replacement": "CT scan"
+    },
+    {
+      "category": "medical",
+      "phrase": "m r i",
+      "replacement": "MRI"
+    },
+    {
+      "category": "medical",
+      "phrase": "x ray",
+      "replacement": "X-ray"
+    },
+    {
+      "category": "medical",
+      "phrase": "ultra sound",
+      "replacement": "ultrasound"
+    },
+    {
+      "category": "medical",
+      "phrase": "pet scan",
+      "replacement": "PET scan"
+    },
+    {
+      "category": "medical",
+      "phrase": "e c g",
+      "replacement": "ECG"
+    },
+    {
+      "category": "medical",
+      "phrase": "e k g",
+      "replacement": "EKG"
+    },
+    {
+      "category": "medical",
+      "phrase": "c b c",
+      "replacement": "CBC"
+    },
+    {
+      "category": "medical",
+      "phrase": "complete blood count",
+      "replacement": "CBC"
+    },
+    {
+      "category": "medical",
+      "phrase": "basic metabolic panel",
+      "replacement": "BMP"
+    },
+    {
+      "category": "medical",
+      "phrase": "comprehensive metabolic panel",
+      "replacement": "CMP"
+    },
+    {
+      "category": "medical",
+      "phrase": "l d l",
+      "replacement": "LDL"
+    },
+    {
+      "category": "medical",
+      "phrase": "h d l",
+      "replacement": "HDL"
+    },
+    {
+      "category": "medical",
+      "phrase": "white blood cell",
+      "replacement": "WBC"
+    },
+    {
+      "category": "medical",
+      "phrase": "red blood cell",
+      "replacement": "RBC"
+    },
+    {
+      "category": "medical",
+      "phrase": "a one c",
+      "replacement": "HbA1c"
+    },
+    {
+      "category": "medical",
+      "phrase": "type one diabetes",
+      "replacement": "type 1 diabetes"
+    },
+    {
+      "category": "medical",
+      "phrase": "type two diabetes",
+      "replacement": "type 2 diabetes"
+    },
+    {
+      "category": "medical",
+      "phrase": "covid nineteen",
+      "replacement": "COVID-19"
+    },
+    {
+      "category": "medical",
+      "phrase": "milligrams",
+      "replacement": "mg"
+    },
+    {
+      "category": "medical",
+      "phrase": "micrograms",
+      "replacement": "mcg"
+    },
+    {
+      "category": "medical",
+      "phrase": "milliliters",
+      "replacement": "mL"
+    },
+    {
+      "category": "medical",
+      "phrase": "over the counter",
+      "replacement": "OTC"
+    },
+    {
+      "category": "medical",
+      "phrase": "shortness of breath",
+      "replacement": "SOB"
+    },
+    {
+      "category": "medical",
+      "phrase": "emergency department",
+      "replacement": "ED"
+    },
+    {
+      "category": "medical",
+      "phrase": "intensive care unit",
+      "replacement": "ICU"
+    },
+    {
+      "category": "medical",
+      "phrase": "past medical history",
+      "replacement": "PMH"
+    },
+    {
+      "category": "medical",
+      "phrase": "history of present illness",
+      "replacement": "HPI"
+    },
+    {
+      "category": "medical",
+      "phrase": "review of systems",
+      "replacement": "ROS"
+    },
+    {
+      "category": "medical",
+      "phrase": "deep vein thrombosis",
+      "replacement": "DVT"
+    },
+    {
+      "category": "medical",
+      "phrase": "pulmonary embolism",
+      "replacement": "PE"
+    },
+    {
+      "category": "medical",
+      "phrase": "urinary tract infection",
+      "replacement": "UTI"
+    },
+    {
+      "category": "medical",
+      "phrase": "upper respiratory infection",
+      "replacement": "URI"
+    },
+    {
+      "category": "medical",
+      "phrase": "activities of daily living",
+      "replacement": "ADLs"
+    },
+    {
+      "category": "medical",
+      "phrase": "nothing by mouth",
+      "replacement": "NPO"
+    },
+    {
+      "category": "medical",
+      "phrase": "met formin",
+      "replacement": "metformin"
+    },
+    {
+      "category": "medical",
+      "phrase": "atorva statin",
+      "replacement": "atorvastatin"
+    },
+    {
+      "category": "medical",
+      "phrase": "lo sartan",
+      "replacement": "losartan"
+    },
+    {
+      "category": "medical",
+      "phrase": "amlo dipine",
+      "replacement": "amlodipine"
+    },
+    {
+      "category": "medical",
+      "phrase": "omepra zole",
+      "replacement": "omeprazole"
+    },
+    {
+      "category": "medical",
+      "phrase": "ser tra line",
+      "replacement": "sertraline"
+    },
+    {
+      "category": "medical",
+      "phrase": "levo thyroxine",
+      "replacement": "levothyroxine"
+    },
+    {
+      "category": "medical",
+      "phrase": "al buterol",
+      "replacement": "albuterol"
+    },
+    {
+      "category": "medical",
+      "phrase": "epi pen",
+      "replacement": "EpiPen"
+    },
+    {
+      "category": "medical",
+      "phrase": "amoxi cillin",
+      "replacement": "amoxicillin"
+    },
+    {
+      "category": "medical",
+      "phrase": "azi thromycin",
+      "replacement": "azithromycin"
+    },
+    {
+      "category": "medical",
+      "phrase": "furo semide",
+      "replacement": "furosemide"
+    },
+    {
+      "category": "medical",
+      "phrase": "lasix",
+      "replacement": "Lasix"
+    },
+    {
+      "category": "medical",
+      "phrase": "eliquis",
+      "replacement": "Eliquis"
+    },
+    {
+      "category": "medical",
+      "phrase": "a fib",
+      "replacement": "AFib"
+    },
+    {
+      "category": "medical",
+      "phrase": "m r s a",
+      "replacement": "MRSA"
+    },
+    {
+      "category": "medical",
+      "phrase": "c diff",
+      "replacement": "C. diff"
+    },
+    {
+      "category": "medical",
+      "phrase": "tacky cardia",
+      "replacement": "tachycardia"
+    },
+    {
+      "category": "medical",
+      "phrase": "a rhythmia",
+      "replacement": "arrhythmia"
+    },
+    {
+      "category": "medical",
+      "phrase": "colo noscopy",
+      "replacement": "colonoscopy"
+    },
+    {
+      "category": "medical",
+      "phrase": "buy opsy",
+      "replacement": "biopsy"
+    },
+    {
+      "category": "medical",
+      "phrase": "chemo therapy",
+      "replacement": "chemotherapy"
+    }
+  ],
+  "language": "default",
+  "name": "medical",
+  "pack_format": 1,
+  "version": "1.0.0"
+}

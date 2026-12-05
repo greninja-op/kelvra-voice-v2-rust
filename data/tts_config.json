@@ -1,0 +1,8 @@
+{
+  "preferred_engine": "deepgram",
+  "active_piper_voice": "en_US-lessac-medium",
+  "active_deepgram_voice": "aura-asteria-en",
+  "active_sarvam_voice": "meera",
+  "active_sarvam_language": "hi-IN",
+  "auto_fallback": true
+}

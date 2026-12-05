@@ -1,0 +1,17 @@
+/target/
+**/target/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/audio_devices.json
+data/.vault.enc
+data/history.json
+data/stats.json
+data/groq_usage.json
+.env
+.env.*
+!.env.example
+*.log
+data/notetaker_notes.json
+data/speakers.json
+data/style_profiles.json.bak

@@ -1,0 +1,267 @@
+{
+  "version": "2.2",
+  "words": {
+    "fast api": {
+      "replacement": "FastAPI",
+      "category": "auto-learned",
+      "added_via": "auto",
+      "first_seen": 1794502445.32689,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "fastapi": {
+      "replacement": "FastAPI",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 164,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "docker compose": {
+      "replacement": "docker-compose",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 55,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "git hub": {
+      "replacement": "GitHub",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 55,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "github": {
+      "replacement": "GitHub",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 55,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "open ai": {
+      "replacement": "OpenAI",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 55,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "openai": {
+      "replacement": "OpenAI",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 55,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "supabase": {
+      "replacement": "Supabase",
+      "category": "tech",
+      "added_via": "manual",
+      "usage_count": 1,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "async await": {
+      "replacement": "async/await",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "bridge mind": {
+      "replacement": "BridgeMind",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "bridgemind": {
+      "replacement": "BridgeMind",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "echo scribe": {
+      "replacement": "EchoScribe",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "echoscribe": {
+      "replacement": "EchoScribe",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "javascript": {
+      "replacement": "JavaScript",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "k eight s": {
+      "replacement": "k8s",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "kubernetes": {
+      "replacement": "Kubernetes",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "next js": {
+      "replacement": "Next.js",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "nextjs": {
+      "replacement": "Next.js",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "node js": {
+      "replacement": "Node.js",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "powershell": {
+      "replacement": "PowerShell",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "py test": {
+      "replacement": "pytest",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "pydantic": {
+      "replacement": "Pydantic",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "pytest": {
+      "replacement": "pytest",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "tailwind css": {
+      "replacement": "TailwindCSS",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "tauri": {
+      "replacement": "Tauri",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "typescript": {
+      "replacement": "TypeScript",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "uvicorn": {
+      "replacement": "Uvicorn",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "vue js": {
+      "replacement": "Vue.js",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "whisper": {
+      "replacement": "Whisper",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "wispr": {
+      "replacement": "Wispr",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    },
+    "wispr flow": {
+      "replacement": "Wispr Flow",
+      "category": "code",
+      "added_via": "manual",
+      "usage_count": 0,
+      "language": "default",
+      "speaker_id": ""
+    }
+  },
+  "lang_words": {
+    "hi": {
+      "namaste": {
+        "replacement": "नमस्ते",
+        "category": "hindi",
+        "added_via": "manual",
+        "usage_count": 11,
+        "language": "hi",
+        "speaker_id": ""
+      }
+    }
+  },
+  "speaker_words": {},
+  "patterns": []
+}
