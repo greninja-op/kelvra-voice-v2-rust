@@ -395,6 +395,19 @@ impl TranscriptionEngine for SarvamEngine {
         Ok(res["transcript"].as_str().unwrap_or("").to_string())
     }
 
+    async fn cancel_session(&self) {
+        let realtime = {
+            let mut st = self.state.lock().await;
+            st.active = false;
+            st.buffer.clear();
+            st.realtime.take()
+        };
+        // Dropping the realtime session closes its socket without a final.
+        drop(realtime);
+        *self.session_language.lock() = None;
+        self.partials.clear();
+    }
+
     fn pop_partial(&self) -> Option<PartialItem> {
         self.partials.pop()
     }

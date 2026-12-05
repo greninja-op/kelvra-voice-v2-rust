@@ -242,8 +242,46 @@ impl EchoScribeDb {
             );
             CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_records(expires_at);
             CREATE INDEX IF NOT EXISTS idx_idempotency_scope ON idempotency_records(scope);
+
+            -- Phase B: correction events log. Stores only the changed spans plus
+            -- a hash of the surrounding sentence, never a full transcript.
+            CREATE TABLE IF NOT EXISTS correction_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                source TEXT NOT NULL,
+                wrong TEXT NOT NULL,
+                "right" TEXT NOT NULL,
+                context_hash TEXT,
+                language TEXT DEFAULT 'default',
+                speaker_id TEXT DEFAULT '',
+                session_id TEXT,
+                kind TEXT NOT NULL,
+                applied INTEGER DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_corr_ts ON correction_events(ts DESC);
+            CREATE INDEX IF NOT EXISTS idx_corr_pair ON correction_events(wrong, "right", language, speaker_id);
+
+            -- Phase B: re-learning suppression after a learned rule is removed.
+            CREATE TABLE IF NOT EXISTS learning_suppressions (
+                wrong TEXT NOT NULL,
+                "right" TEXT NOT NULL,
+                language TEXT DEFAULT 'default',
+                speaker_id TEXT DEFAULT '',
+                until REAL NOT NULL,
+                PRIMARY KEY (wrong, "right", language, speaker_id)
+            );
             "#,
         )
+    }
+
+    /// Current retention window (days) for transcripts and correction events.
+    pub fn retention_days(&self) -> f64 {
+        self.retention_days
+    }
+
+    /// Current per-conversation turn cap.
+    pub fn max_turns(&self) -> i64 {
+        self.transcript_max_turns
     }
 
     // ---- idempotent migrations (preserve pre-existing Python DBs) ----------
@@ -853,7 +891,17 @@ impl EchoScribeDb {
                 params![s_id, transcript, raw, engine, tone, word_count, duration, latency, ts, conv, redacted],
             )
             .ok();
-            conn.last_insert_rowid()
+            let rid = conn.last_insert_rowid();
+            // Enforce the per-conversation turn cap: drop oldest beyond it.
+            if self.transcript_max_turns > 0 && !conv.is_empty() {
+                conn.execute(
+                    "DELETE FROM dictation_sessions WHERE conversation_id = ? AND id NOT IN ( \
+                        SELECT id FROM dictation_sessions WHERE conversation_id = ? ORDER BY timestamp DESC, id DESC LIMIT ?);",
+                    params![conv, conv, self.transcript_max_turns],
+                )
+                .ok();
+            }
+            rid
         };
         self.increment_stats(word_count, duration);
         row_id
@@ -1068,13 +1116,16 @@ impl EchoScribeDb {
         };
         let id = prior.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let transcript = prior.get("transcript").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let raw = prior.get("raw_transcript").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let redacted_text = redact_text(&transcript);
-        let changed = redacted_text != transcript;
+        let redacted_raw = redact_text(&raw);
+        let changed = redacted_text != transcript || redacted_raw != raw;
         {
             let conn = self.conn.lock();
+            // Redact both the refined transcript and the stored raw transcript.
             conn.execute(
-                "UPDATE dictation_sessions SET transcript = ?, redacted = 1 WHERE session_id = ?;",
-                params![redacted_text, id],
+                "UPDATE dictation_sessions SET transcript = ?, raw_transcript = ?, redacted = 1 WHERE session_id = ?;",
+                params![redacted_text, redacted_raw, id],
             )
             .ok();
         }
@@ -1144,7 +1195,11 @@ impl EchoScribeDb {
         if days.is_nan() {
             return json!({"purged": 0, "reason": "invalid retention_days"});
         }
-        let cutoff = now_epoch() - days.max(0.0) * 86400.0;
+        // retention_days <= 0 means keep forever: never auto-delete.
+        if days <= 0.0 {
+            return json!({"purged": 0, "retention_days": days, "reason": "retention disabled (keep forever)"});
+        }
+        let cutoff = now_epoch() - days * 86400.0;
         let conn = self.conn.lock();
         let expired: i64 = conn
             .query_row(
@@ -1188,6 +1243,324 @@ impl EchoScribeDb {
             "policy": "explicit purge only — nothing auto-deletes on read",
             "local_only": true,
         })
+    }
+
+    // ---- correction events & learning evidence (Phase B) ------------------
+
+    /// Append one correction event. `wrong` is stored lowercased (phrase key);
+    /// `right` keeps its casing. Returns the new rowid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_correction_event(
+        &self,
+        source: &str,
+        wrong: &str,
+        right: &str,
+        context_hash: &str,
+        language: &str,
+        speaker_id: &str,
+        session_id: Option<&str>,
+        kind: &str,
+        applied: bool,
+    ) -> i64 {
+        let w = wrong.trim().to_lowercase();
+        let r = right.trim().to_string();
+        let lang = normalize_language_scope(Some(language));
+        let spk = match normalize_speaker_scope(Some(speaker_id)) {
+            Ok(s) => s,
+            Err(_) => DEFAULT_SPEAKER_SCOPE.to_string(),
+        };
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO correction_events (ts, source, wrong, \"right\", context_hash, language, speaker_id, session_id, kind, applied) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            params![now_epoch(), source, w, r, context_hash, lang, spk, session_id, kind, i64::from(applied)],
+        )
+        .ok();
+        conn.last_insert_rowid()
+    }
+
+    /// Distinct surrounding-context count for one `wrong -> right` pair in a
+    /// scope (how much independent evidence the candidate has).
+    pub fn distinct_context_count(&self, wrong: &str, right: &str, language: &str, speaker_id: &str) -> i64 {
+        let (w, r, lang, spk) = self.norm_pair(wrong, right, language, speaker_id);
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT COUNT(DISTINCT COALESCE(context_hash, CAST(id AS TEXT))) FROM correction_events \
+             WHERE wrong = ? AND \"right\" = ? AND language = ? AND speaker_id = ? \
+               AND kind IN ('substitution','merge');",
+            params![w, r, lang, spk],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+    }
+
+    /// True when the same `wrong` has a different `right` learned-kind event in
+    /// the same scope (a conflicting correction that must block promotion).
+    pub fn has_conflicting_correction(&self, wrong: &str, right: &str, language: &str, speaker_id: &str) -> bool {
+        let (w, r, lang, spk) = self.norm_pair(wrong, right, language, speaker_id);
+        let conn = self.conn.lock();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM correction_events \
+                 WHERE wrong = ? AND \"right\" != ? AND language = ? AND speaker_id = ? \
+                   AND kind IN ('substitution','merge');",
+                params![w, r, lang, spk],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        n > 0
+    }
+
+    /// Mark every event of one pair as applied (promoted to an active rule).
+    pub fn mark_pair_applied(&self, wrong: &str, right: &str, language: &str, speaker_id: &str) {
+        let (w, r, lang, spk) = self.norm_pair(wrong, right, language, speaker_id);
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE correction_events SET applied = 1 WHERE wrong = ? AND \"right\" = ? AND language = ? AND speaker_id = ?;",
+            params![w, r, lang, spk],
+        )
+        .ok();
+    }
+
+    /// Suppress re-learning one exact pair for `days` (records a window end).
+    pub fn add_suppression(&self, wrong: &str, right: &str, language: &str, speaker_id: &str, days: f64) {
+        let (w, r, lang, spk) = self.norm_pair(wrong, right, language, speaker_id);
+        let until = now_epoch() + days.max(0.0) * 86400.0;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO learning_suppressions (wrong, \"right\", language, speaker_id, until) VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT(wrong, \"right\", language, speaker_id) DO UPDATE SET until = excluded.until;",
+            params![w, r, lang, spk, until],
+        )
+        .ok();
+    }
+
+    /// True when a pair is still within its suppression window.
+    pub fn is_suppressed(&self, wrong: &str, right: &str, language: &str, speaker_id: &str) -> bool {
+        let (w, r, lang, spk) = self.norm_pair(wrong, right, language, speaker_id);
+        let conn = self.conn.lock();
+        let until: Option<f64> = conn
+            .query_row(
+                "SELECT until FROM learning_suppressions WHERE wrong = ? AND \"right\" = ? AND language = ? AND speaker_id = ?;",
+                params![w, r, lang, spk],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        matches!(until, Some(u) if u > now_epoch())
+    }
+
+    fn norm_pair(&self, wrong: &str, right: &str, language: &str, speaker_id: &str) -> (String, String, String, String) {
+        let w = wrong.trim().to_lowercase();
+        let r = right.trim().to_string();
+        let lang = normalize_language_scope(Some(language));
+        let spk = normalize_speaker_scope(Some(speaker_id)).unwrap_or_default();
+        (w, r, lang, spk)
+    }
+
+    /// Pending learning candidates: vocabulary pairs observed but not yet
+    /// promoted. Each row carries observation count, conflict flag and scope.
+    pub fn learning_candidates(&self) -> Vec<Value> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT wrong, \"right\", language, speaker_id, \
+                        COUNT(DISTINCT COALESCE(context_hash, CAST(id AS TEXT))) AS obs, \
+                        MIN(ts) AS first_seen, MAX(ts) AS last_seen \
+                 FROM correction_events \
+                 WHERE kind IN ('substitution','merge') AND applied = 0 \
+                 GROUP BY wrong, \"right\", language, speaker_id \
+                 ORDER BY obs DESC, last_seen DESC;",
+            )
+            .expect("prepare learning_candidates");
+        let rows: Vec<(String, String, String, String, i64, f64, f64)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                    row.get::<_, Option<f64>>(6)?.unwrap_or(0.0),
+                ))
+            })
+            .expect("query learning_candidates")
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        rows.into_iter()
+            .map(|(w, r, lang, spk, obs, first, last)| {
+                let conflict: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM correction_events WHERE wrong = ? AND \"right\" != ? AND language = ? AND speaker_id = ? AND kind IN ('substitution','merge');",
+                        params![w, r, lang, spk],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(0);
+                json!({
+                    "wrong": w,
+                    "right": r,
+                    "language": lang,
+                    "speaker_id": if spk.is_empty() { Value::Null } else { json!(spk) },
+                    "observations": obs,
+                    "conflict": conflict > 0,
+                    "first_seen": num_or_null(Some(first)),
+                    "last_seen": num_or_null(Some(last)),
+                })
+            })
+            .collect()
+    }
+
+    /// Sum of `usage_count` for learned-origin dictionary rules (how often the
+    /// learned vocabulary actually fired).
+    pub fn learned_rule_hits(&self) -> i64 {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT COALESCE(SUM(usage_count), 0) FROM dictionary_entries WHERE added_via = 'learned';",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+    }
+
+    /// Per-day and total correction metrics over the last `days` days.
+    pub fn correction_metrics(&self, days: i64) -> Value {
+        let days = days.clamp(1, 3650);
+        let since = now_epoch() - days as f64 * 86400.0;
+        let conn = self.conn.lock();
+
+        // Words dictated per day (UTC date bucket).
+        let mut words_stmt = conn
+            .prepare("SELECT date(timestamp, 'unixepoch') AS d, COALESCE(SUM(word_count),0) FROM dictation_sessions WHERE timestamp >= ? GROUP BY d;")
+            .expect("prepare words_by_day");
+        let words_by_day: HashMap<String, i64> = words_stmt
+            .query_map(params![since], |row| Ok((row.get::<_, Option<String>>(0)?.unwrap_or_default(), row.get::<_, i64>(1)?)))
+            .expect("query words_by_day")
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(words_stmt);
+
+        // Corrections per day.
+        let mut corr_stmt = conn
+            .prepare("SELECT date(ts, 'unixepoch') AS d, COUNT(*) FROM correction_events WHERE ts >= ? GROUP BY d;")
+            .expect("prepare corr_by_day");
+        let corr_by_day: HashMap<String, i64> = corr_stmt
+            .query_map(params![since], |row| Ok((row.get::<_, Option<String>>(0)?.unwrap_or_default(), row.get::<_, i64>(1)?)))
+            .expect("query corr_by_day")
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(corr_stmt);
+
+        // Regressions: a correction event whose pair already had an applied
+        // (promoted) event at an earlier time — the learned rule did not hold.
+        let mut reg_stmt = conn
+            .prepare(
+                "SELECT date(e.ts, 'unixepoch') AS d, COUNT(*) FROM correction_events e \
+                 WHERE e.ts >= ? AND EXISTS ( \
+                   SELECT 1 FROM correction_events p \
+                   WHERE p.wrong = e.wrong AND p.language = e.language AND p.speaker_id = e.speaker_id \
+                     AND p.applied = 1 AND p.ts < e.ts) \
+                 GROUP BY d;",
+            )
+            .expect("prepare reg_by_day");
+        let reg_by_day: HashMap<String, i64> = reg_stmt
+            .query_map(params![since], |row| Ok((row.get::<_, Option<String>>(0)?.unwrap_or_default(), row.get::<_, i64>(1)?)))
+            .expect("query reg_by_day")
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(reg_stmt);
+
+        let mut days_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        days_set.extend(words_by_day.keys().cloned());
+        days_set.extend(corr_by_day.keys().cloned());
+        days_set.extend(reg_by_day.keys().cloned());
+
+        let per_day: Vec<Value> = days_set
+            .iter()
+            .map(|d| {
+                let w = *words_by_day.get(d).unwrap_or(&0);
+                let c = *corr_by_day.get(d).unwrap_or(&0);
+                let reg = *reg_by_day.get(d).unwrap_or(&0);
+                let per100 = if w > 0 { round1(c as f64 * 100.0 / w as f64) } else { 0.0 };
+                json!({"date": d, "words": w, "corrections": c, "corrections_per_100": per100, "regressions": reg})
+            })
+            .collect();
+
+        let total_words: i64 = words_by_day.values().sum();
+        let total_corr: i64 = corr_by_day.values().sum();
+        let total_reg: i64 = reg_by_day.values().sum();
+
+        let count_source = |src: &str| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM correction_events WHERE ts >= ? AND source = ?;", params![since, src], |r| r.get(0)).unwrap_or(0)
+        };
+        let accepted = count_source("suggestion_accept");
+        let dismissed = count_source("suggestion_dismiss");
+        let acceptance_rate = if accepted + dismissed > 0 {
+            round1(accepted as f64 * 100.0 / (accepted + dismissed) as f64)
+        } else {
+            0.0
+        };
+        let observed: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT wrong || '|' || \"right\" || '|' || language || '|' || speaker_id) FROM correction_events WHERE kind IN ('substitution','merge') AND ts >= ?;",
+                params![since],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let promoted: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT wrong || '|' || \"right\" || '|' || language || '|' || speaker_id) FROM correction_events WHERE applied = 1;",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let dismissed_candidates: i64 = conn.query_row("SELECT COUNT(*) FROM learning_suppressions;", [], |r| r.get(0)).unwrap_or(0);
+
+        json!({
+            "days": days,
+            "per_day": per_day,
+            "totals": {
+                "words": total_words,
+                "corrections": total_corr,
+                "corrections_per_100": if total_words > 0 { round1(total_corr as f64 * 100.0 / total_words as f64) } else { 0.0 },
+                "regressions": total_reg,
+                "candidates_observed": observed,
+                "candidates_promoted": promoted,
+                "candidates_dismissed": dismissed_candidates,
+                "suggestion_accepted": accepted,
+                "suggestion_dismissed": dismissed,
+                "suggestion_acceptance_rate": acceptance_rate,
+                "learned_rule_hits": self_learned_hits(&conn),
+            },
+            "local_only": true,
+        })
+    }
+
+    /// Delete every correction event (suppressions kept). Returns count.
+    pub fn purge_all_corrections(&self) -> i64 {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM correction_events;", []).unwrap_or(0) as i64
+    }
+
+    /// Clear every correction event and suppression. Returns `(events, suppressions)`.
+    pub fn reset_learning_events(&self) -> (i64, i64) {
+        let conn = self.conn.lock();
+        let events = conn.execute("DELETE FROM correction_events;", []).unwrap_or(0) as i64;
+        let supp = conn.execute("DELETE FROM learning_suppressions;", []).unwrap_or(0) as i64;
+        (events, supp)
+    }
+
+    /// Delete correction events older than the retention window. Returns count.
+    pub fn purge_expired_corrections(&self, retention_days: Option<f64>) -> i64 {
+        let days = retention_days.unwrap_or(self.retention_days);
+        if days.is_nan() || days <= 0.0 {
+            return 0;
+        }
+        let cutoff = now_epoch() - days * 86400.0;
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM correction_events WHERE ts < ?;", params![cutoff]).unwrap_or(0) as i64
     }
 
     // ---- stats -------------------------------------------------------------
@@ -1365,6 +1738,15 @@ impl EchoScribeDb {
         )
         .is_ok()
     }
+}
+
+fn self_learned_hits(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(usage_count), 0) FROM dictionary_entries WHERE added_via = 'learned';",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
 }
 
 fn round1(x: f64) -> f64 {

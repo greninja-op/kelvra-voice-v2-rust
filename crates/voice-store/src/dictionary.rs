@@ -604,6 +604,217 @@ impl CorrectionDictionary {
         self.add_word(spoken, replacement, "auto-learned", "auto", DEFAULT_LANGUAGE_SCOPE, DEFAULT_SPEAKER_SCOPE);
     }
 
+    // ---- evidence-gated learning (Phase B) --------------------------------
+
+    /// Observe one `wrong -> right` correction and decide what to do with it.
+    ///
+    /// Classifies the edit, records a correction event, and promotes it to an
+    /// active learned rule only after enough independent observations (distinct
+    /// surrounding contexts) with no conflicting correction. Rewrites and
+    /// formatting/case edits never become vocabulary. Pack-owned terms are
+    /// never overridden.
+    ///
+    /// Returns a JSON object with `status`, `kind`, `observations` and the
+    /// detected `wrong`/`right`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_correction(
+        &mut self,
+        wrong: &str,
+        right: &str,
+        source: &str,
+        context: &str,
+        language: Option<&str>,
+        speaker_id: Option<&str>,
+        session_id: Option<&str>,
+        min_observations: i64,
+    ) -> Value {
+        let lang = normalize_language_scope(language);
+        let spk = match speaker_id {
+            Some(s) => normalize_speaker_scope(Some(s)).unwrap_or_default(),
+            None => DEFAULT_SPEAKER_SCOPE.to_string(),
+        };
+        let wrong_key = wrong.trim().to_lowercase();
+        let right_val = right.trim().to_string();
+        let kind = crate::learning::classify(wrong, right);
+        let ctx_hash = crate::learning::context_hash(context);
+
+        let detected = json!({"wrong": wrong_key, "right": right_val});
+
+        // Non-vocabulary edits are logged for metrics but never learned.
+        if !kind.is_vocabulary() {
+            self.db.record_correction_event(source, &wrong_key, &right_val, &ctx_hash, &lang, &spk, session_id, kind.as_str(), false);
+            let status = if matches!(kind, crate::learning::CorrectionKind::Rewrite) {
+                "ignored_rewrite"
+            } else {
+                "ignored_formatting"
+            };
+            return json!({"status": status, "kind": kind.as_str(), "observations": 0, "detected_correction": detected});
+        }
+
+        // Pack-owned terms are authoritative and never overridden by learning.
+        if self.is_pack_owned(&wrong_key) {
+            self.db.record_correction_event(source, &wrong_key, &right_val, &ctx_hash, &lang, &spk, session_id, kind.as_str(), false);
+            return json!({"status": "conflict", "kind": kind.as_str(), "observations": 0, "pack_owned": true, "detected_correction": detected});
+        }
+
+        // Record the observation first so the evidence count includes it.
+        self.db.record_correction_event(source, &wrong_key, &right_val, &ctx_hash, &lang, &spk, session_id, kind.as_str(), false);
+
+        // Suppressed pairs (recently removed) are not re-learned.
+        if self.db.is_suppressed(&wrong_key, &right_val, &lang, &spk) {
+            let obs = self.db.distinct_context_count(&wrong_key, &right_val, &lang, &spk);
+            return json!({"status": "observed", "kind": kind.as_str(), "observations": obs, "suppressed": true, "detected_correction": detected});
+        }
+
+        // A conflicting correction (same wrong, different right) blocks promotion.
+        if self.db.has_conflicting_correction(&wrong_key, &right_val, &lang, &spk) {
+            let obs = self.db.distinct_context_count(&wrong_key, &right_val, &lang, &spk);
+            return json!({"status": "conflict", "kind": kind.as_str(), "observations": obs, "detected_correction": detected});
+        }
+
+        let obs = self.db.distinct_context_count(&wrong_key, &right_val, &lang, &spk);
+        if obs >= min_observations.max(1) {
+            self.add_word(&wrong_key, &right_val, "auto-learned", "learned", &lang, &spk);
+            self.db.mark_pair_applied(&wrong_key, &right_val, &lang, &spk);
+            return json!({"status": "promoted", "kind": kind.as_str(), "observations": obs, "detected_correction": detected});
+        }
+        json!({"status": "observed", "kind": kind.as_str(), "observations": obs, "detected_correction": detected})
+    }
+
+    /// List active learned/auto rules with their evidence from the events log.
+    pub fn learned_rules(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        let mut push = |phrase: &str, rec: &WordRecord, lang: &str, spk: &str| {
+            if rec.added_via == "learned" || rec.added_via == "auto" {
+                let obs = self.db.distinct_context_count(phrase, &rec.replacement, lang, spk);
+                out.push(json!({
+                    "wrong": phrase,
+                    "right": rec.replacement,
+                    "added_via": rec.added_via,
+                    "category": rec.category,
+                    "language": lang,
+                    "speaker_id": if spk.is_empty() { Value::Null } else { json!(spk) },
+                    "evidence": obs,
+                }));
+            }
+        };
+        for (p, r) in &self.words {
+            push(p, r, DEFAULT_LANGUAGE_SCOPE, DEFAULT_SPEAKER_SCOPE);
+        }
+        for (lang, bucket) in &self.lang_words {
+            for (p, r) in bucket {
+                push(p, r, lang, DEFAULT_SPEAKER_SCOPE);
+            }
+        }
+        for (spk, langs) in &self.speaker_words {
+            for (lang, bucket) in langs {
+                for (p, r) in bucket {
+                    push(p, r, lang, spk);
+                }
+            }
+        }
+        out.sort_by(|a, b| a["wrong"].as_str().unwrap_or("").cmp(b["wrong"].as_str().unwrap_or("")));
+        out
+    }
+
+    /// Candidate queue from the events log (pending, with observations/conflicts).
+    pub fn learning_candidates(&self) -> Vec<Value> {
+        self.db.learning_candidates()
+    }
+
+    /// Accept a pending candidate into the active dictionary as a learned rule.
+    /// `right` resolves the pair when several share one `wrong`.
+    pub fn accept_candidate(&mut self, wrong: &str, right: Option<&str>) -> Option<Value> {
+        let w = wrong.trim().to_lowercase();
+        let cands = self.db.learning_candidates();
+        let chosen = cands.iter().find(|c| {
+            c["wrong"].as_str() == Some(w.as_str())
+                && right.map(|r| c["right"].as_str() == Some(r)).unwrap_or(true)
+        })?;
+        let r = chosen["right"].as_str().unwrap_or("").to_string();
+        let lang = chosen["language"].as_str().unwrap_or(DEFAULT_LANGUAGE_SCOPE).to_string();
+        let spk = chosen["speaker_id"].as_str().unwrap_or("").to_string();
+        if self.is_pack_owned(&w) {
+            return None;
+        }
+        self.add_word(&w, &r, "auto-learned", "learned", &lang, &spk);
+        self.db.mark_pair_applied(&w, &r, &lang, &spk);
+        self.db.record_correction_event("suggestion_accept", &w, &r, "", &lang, &spk, None, "substitution", true);
+        Some(json!({"wrong": w, "right": r, "language": lang, "status": "promoted"}))
+    }
+
+    /// Dismiss a pending candidate: records the choice and suppresses re-learning.
+    pub fn dismiss_candidate(&mut self, wrong: &str, right: Option<&str>) -> Option<Value> {
+        let w = wrong.trim().to_lowercase();
+        let cands = self.db.learning_candidates();
+        let chosen = cands.iter().find(|c| {
+            c["wrong"].as_str() == Some(w.as_str())
+                && right.map(|r| c["right"].as_str() == Some(r)).unwrap_or(true)
+        })?;
+        let r = chosen["right"].as_str().unwrap_or("").to_string();
+        let lang = chosen["language"].as_str().unwrap_or(DEFAULT_LANGUAGE_SCOPE).to_string();
+        let spk = chosen["speaker_id"].as_str().unwrap_or("").to_string();
+        self.db.record_correction_event("suggestion_dismiss", &w, &r, "", &lang, &spk, None, "substitution", false);
+        self.db.add_suppression(&w, &r, &lang, &spk, crate::learning::SUPPRESSION_DAYS);
+        Some(json!({"wrong": w, "right": r, "status": "dismissed"}))
+    }
+
+    /// Remove a learned rule and suppress re-learning the exact pair for 30
+    /// days (records a `rule_removed` event). Returns the removed replacement.
+    pub fn remove_learned_rule(&mut self, phrase: &str, language: Option<&str>, speaker_id: Option<&str>) -> Option<String> {
+        let key = phrase.trim().to_lowercase();
+        let lang = normalize_language_scope(language);
+        let spk = match speaker_id {
+            Some(s) => normalize_speaker_scope(Some(s)).unwrap_or_default(),
+            None => DEFAULT_SPEAKER_SCOPE.to_string(),
+        };
+        // Find the current replacement before removing it.
+        let replacement = self.lookup_replacement(&key, &lang, &spk)?;
+        if !self.remove_word(&key, language, speaker_id) {
+            return None;
+        }
+        self.db.record_correction_event("rule_removed", &key, &replacement, "", &lang, &spk, None, "substitution", false);
+        self.db.add_suppression(&key, &replacement, &lang, &spk, crate::learning::SUPPRESSION_DAYS);
+        Some(replacement)
+    }
+
+    fn lookup_replacement(&self, key: &str, lang: &str, spk: &str) -> Option<String> {
+        if !spk.is_empty() {
+            if let Some(r) = self.speaker_words.get(spk).and_then(|m| m.get(lang)).and_then(|b| b.get(key)) {
+                return Some(r.replacement.clone());
+            }
+        }
+        if lang != DEFAULT_LANGUAGE_SCOPE {
+            if let Some(r) = self.lang_words.get(lang).and_then(|b| b.get(key)) {
+                return Some(r.replacement.clone());
+            }
+        }
+        self.words.get(key).map(|r| r.replacement.clone())
+    }
+
+    /// Reset all learning state: learned/auto rules, correction events,
+    /// suppressions. Pack and manual rules are left intact.
+    pub fn reset_learning(&mut self) -> Value {
+        let learned: Vec<(String, Option<String>, Option<String>)> = self
+            .learned_rules()
+            .iter()
+            .map(|r| {
+                let w = r["wrong"].as_str().unwrap_or("").to_string();
+                let lang = r["language"].as_str().map(str::to_string);
+                let spk = r["speaker_id"].as_str().map(str::to_string);
+                (w, lang, spk)
+            })
+            .collect();
+        let mut removed = 0i64;
+        for (w, lang, spk) in &learned {
+            if self.remove_word(w, lang.as_deref(), spk.as_deref()) {
+                removed += 1;
+            }
+        }
+        let (events, supp) = self.db.reset_learning_events();
+        json!({"removed_rules": removed, "cleared_events": events, "cleared_suppressions": supp})
+    }
+
     /// Post-paste auto-learn watcher (`detect_post_paste_correction`).
     pub fn detect_post_paste_correction(
         &mut self,

@@ -123,6 +123,42 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the ptt_capture_pause command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ptt-capture-pause",
+          "markdownDescription": "Enables the ptt_capture_pause command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ptt_get_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ptt-get-config",
+          "markdownDescription": "Enables the ptt_get_config command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ptt_set_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ptt-set-config",
+          "markdownDescription": "Enables the ptt_set_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ptt_capture_pause command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ptt-capture-pause",
+          "markdownDescription": "Denies the ptt_capture_pause command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ptt_get_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ptt-get-config",
+          "markdownDescription": "Denies the ptt_get_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ptt_set_config command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ptt-set-config",
+          "markdownDescription": "Denies the ptt_set_config command without any pre-configured scope."
+        },
+        {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
           "type": "string",
           "const": "core:default",

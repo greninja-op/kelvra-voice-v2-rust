@@ -13,6 +13,7 @@
 pub mod audio;
 pub mod endpoints;
 pub mod sarvam_realtime;
+pub mod streaming;
 pub mod streaming_commit;
 pub mod transcriber;
 pub mod transcription;
@@ -21,6 +22,7 @@ mod util;
 
 pub use audio::{decode_to_pcm16k_mono, pcm16le_to_f32, sniff_container, wav_from_pcm16, AudioContainer, DecodeError};
 pub use endpoints::Endpoints;
-pub use transcriber::TranscriberEngine;
-pub use transcription::{select_default_engine, EngineRegistry, PartialItem, TranscriptionEngine};
+pub use streaming::StreamSession;
+pub use transcriber::{StreamOpenError, TranscriberEngine};
+pub use transcription::{select_default_engine, clamp_hint, EngineRegistry, PartialItem, TranscriptionEngine, VocabularyHint, MAX_HINT_CHARS};
 pub use tts::{TtsError, TtsManager};

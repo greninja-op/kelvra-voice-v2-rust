@@ -1,7 +1,17 @@
 //! Port of `src/transcription/groq_whisper.py`: Groq Cloud Whisper Large v3 Turbo.
-//! Explicit opt-in cloud engine; the original upload bytes (webm/ogg/wav) are sent unchanged.
+//! Explicit opt-in cloud engine; container uploads (webm/ogg/wav) are sent
+//! unchanged, raw PCM is wrapped as 16 kHz mono 16-bit WAV.
+//!
+//! Groq has no streaming speech-to-text API. Streaming here is incremental
+//! re-decode (`streaming_type = "redecode"`): while a stream is open the
+//! growing utterance is re-uploaded about every 1.8 s (one request in flight,
+//! skipped when nothing new arrived or no voice energy yet), and the final is
+//! one decode of the full utterance. Every request counts against the Groq
+//! quota and is recorded in the usage tracker.
 use super::groq_usage::GroqUsageTracker;
-use super::{PartialItem, PartialQueue, TranscriptionEngine};
+use super::{clamp_hint, PartialItem, PartialQueue, TranscriptionEngine, VocabularyHint};
+use crate::audio::{sniff_container, wav_from_pcm16, AudioContainer};
+use crate::streaming::{default_redecode_interval, BatchDecoder, CloudRedecodeStream, DecodeFuture, RedecodeConfig, StreamSession};
 use crate::util::{env_non_empty, http_client, prefix_chars, round1};
 use crate::Endpoints;
 use async_trait::async_trait;
@@ -30,6 +40,8 @@ pub struct GroqWhisperEngine {
     client: reqwest::Client,
     state: AsyncMutex<GroqState>,
     partials: PartialQueue,
+    redecode_interval: parking_lot::Mutex<Duration>,
+    hint: parking_lot::Mutex<Option<Arc<dyn VocabularyHint>>>,
 }
 
 impl GroqWhisperEngine {
@@ -43,7 +55,20 @@ impl GroqWhisperEngine {
             client: http_client(),
             state: AsyncMutex::new(GroqState::default()),
             partials: PartialQueue::default(),
+            redecode_interval: parking_lot::Mutex::new(default_redecode_interval()),
+            hint: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Install the vocabulary-hint provider (server wires this over the dictionary).
+    pub fn set_vocabulary_hint(&self, hint: Arc<dyn VocabularyHint>) {
+        *self.hint.lock() = Some(hint);
+    }
+
+    /// Resolve and clamp the Whisper `prompt` hint for a language scope.
+    fn resolve_hint(&self, language: Option<&str>) -> Option<String> {
+        let provider = self.hint.lock().clone();
+        clamp_hint(provider.and_then(|p| p.hint(language)))
     }
 
     /// Ignore `GROQ_API_KEY` (tests use the vault only).
@@ -112,21 +137,76 @@ impl GroqWhisperEngine {
         }
     }
 
-    /// Direct transcription (Python `transcribe_one_shot(audio, filename, language)`).
-    /// `language = None` or `"auto"` omits the field (server-side detect).
-    pub async fn transcribe_with(&self, audio: &[u8], filename: &str, language: Option<&str>) -> anyhow::Result<String> {
+    /// Interval between re-decode requests while streaming (default
+    /// [`default_redecode_interval`]).
+    pub fn set_redecode_interval(&self, interval: Duration) {
+        *self.redecode_interval.lock() = interval;
+    }
+
+    fn request_for(&self, language: Option<&str>) -> anyhow::Result<GroqRequest> {
         let Some(key) = self.get_api_key() else {
             anyhow::bail!("Groq API key not configured. Please add your key in Settings.");
         };
-        let mut mime = "audio/webm";
-        let mut fname = if filename.is_empty() { "speech.webm".to_string() } else { filename.to_string() };
-        if fname.ends_with(".wav") || audio.starts_with(b"RIFF") {
-            mime = "audio/wav";
-            fname = "speech.wav".into();
-        } else if fname.ends_with(".ogg") || audio.starts_with(b"OggS") {
-            mime = "audio/ogg";
-            fname = "speech.ogg".into();
-        }
+        Ok(GroqRequest {
+            client: self.client.clone(),
+            api_base: self.api_base.clone(),
+            model: self.model.clone(),
+            usage: self.usage.clone(),
+            key,
+            prompt: self.resolve_hint(language),
+        })
+    }
+
+    /// Direct transcription (Python `transcribe_one_shot(audio, filename, language)`).
+    /// `language = None` or `"auto"` omits the field (server-side detect).
+    /// Container audio (WebM, Ogg, WAV, FLAC, MP3, MP4) is sent unchanged;
+    /// anything else is taken as raw 16 kHz mono PCM16 and wrapped as WAV.
+    pub async fn transcribe_with(&self, audio: &[u8], filename: &str, language: Option<&str>) -> anyhow::Result<String> {
+        self.request_for(language)?.send(audio, filename, language).await
+    }
+}
+
+/// One Groq transcription call; owns everything it needs, so it can run in
+/// a background task.
+#[derive(Clone)]
+struct GroqRequest {
+    client: reqwest::Client,
+    api_base: String,
+    model: String,
+    usage: Arc<GroqUsageTracker>,
+    key: String,
+    /// Whisper `prompt` biasing hint (domain vocabulary), already clamped.
+    prompt: Option<String>,
+}
+
+impl BatchDecoder for GroqRequest {
+    fn decode_wav(&self, wav: Vec<u8>, language: Option<String>) -> DecodeFuture {
+        let req = self.clone();
+        Box::pin(async move { req.send(&wav, "speech.wav", Some(language.as_deref().unwrap_or("en"))).await })
+    }
+}
+
+impl GroqRequest {
+    async fn send(&self, audio: &[u8], filename: &str, language: Option<&str>) -> anyhow::Result<String> {
+        let key = self.key.clone();
+        let wrapped;
+        let mut audio = audio;
+        let (mime, fname): (&str, String) = match sniff_container(audio) {
+            AudioContainer::Wav => ("audio/wav", "speech.wav".into()),
+            AudioContainer::Ogg => ("audio/ogg", "speech.ogg".into()),
+            AudioContainer::Flac => ("audio/flac", "speech.flac".into()),
+            AudioContainer::Mp3 => ("audio/mpeg", "speech.mp3".into()),
+            AudioContainer::Mp4 => ("audio/mp4", "speech.m4a".into()),
+            AudioContainer::WebM => {
+                ("audio/webm", if filename.is_empty() { "speech.webm".to_string() } else { filename.to_string() })
+            }
+            AudioContainer::Unknown => {
+                // Raw PCM from a stream or the native capture buffer.
+                wrapped = wav_from_pcm16(&audio[..audio.len() & !1], 16_000, 1);
+                audio = &wrapped;
+                ("audio/wav", "speech.wav".into())
+            }
+        };
         let part = Part::bytes(audio.to_vec()).file_name(fname).mime_str(mime)?;
         let mut form = Form::new()
             .part("file", part)
@@ -136,6 +216,12 @@ impl GroqWhisperEngine {
         if let Some(lang) = language {
             if lang != "auto" {
                 form = form.text("language", lang.to_string());
+            }
+        }
+        // Domain-vocabulary bias (Whisper `prompt`): omitted when empty.
+        if let Some(prompt) = self.prompt.clone() {
+            if !prompt.is_empty() {
+                form = form.text("prompt", prompt);
             }
         }
         let t0 = Instant::now();
@@ -206,6 +292,9 @@ impl TranscriptionEngine for GroqWhisperEngine {
     fn is_cloud(&self) -> bool {
         true
     }
+    fn streaming_type(&self) -> &'static str {
+        "redecode"
+    }
     fn status_info(&self) -> Value {
         let key = self.get_api_key();
         json!({
@@ -243,7 +332,15 @@ impl TranscriptionEngine for GroqWhisperEngine {
         if buf.is_empty() {
             return Ok(String::new());
         }
-        self.transcribe_with(&buf, "audio.webm", Some("en")).await
+        // Raw PCM from feed_audio is wrapped as WAV by `send` (never labelled webm).
+        self.transcribe_with(&buf, "", Some("en")).await
+    }
+
+    async fn cancel_session(&self) {
+        let mut st = self.state.lock().await;
+        st.active = false;
+        st.buffer.clear();
+        self.partials.clear();
     }
 
     fn supports_one_shot(&self) -> bool {
@@ -260,5 +357,18 @@ impl TranscriptionEngine for GroqWhisperEngine {
     }
     fn drain_partials(&self) -> Vec<PartialItem> {
         self.partials.drain()
+    }
+
+    fn open_stream(&self, language: Option<&str>) -> Option<anyhow::Result<Box<dyn StreamSession>>> {
+        Some(self.request_for(language).map(|req| {
+            Box::new(CloudRedecodeStream::new(
+                "groq_whisper",
+                self.display_name(),
+                Arc::new(req),
+                Some(language.filter(|l| !l.is_empty()).unwrap_or("en").to_string()),
+                *self.redecode_interval.lock(),
+                RedecodeConfig::CLOUD,
+            )) as Box<dyn StreamSession>
+        }))
     }
 }

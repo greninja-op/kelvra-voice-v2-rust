@@ -123,13 +123,55 @@ pub async fn dismiss_suggestion(State(st): State<Arc<AppState>>, body: Bytes) ->
 }
 
 /// `POST /api/dictionary/auto-add`.
+///
+/// Phase B: a detected correction becomes a pending candidate (evidence-gated),
+/// promoted to an active learned rule only after enough independent
+/// observations. The legacy response keys (`success`, `detected_correction`)
+/// are preserved; `status` and `observations` are added.
 pub async fn auto_add(State(st): State<Arc<AppState>>, body: Bytes) -> Response {
     let (req, _) = match parse_model::<voice_text::AutoAddWatcherRequest>(&body, None) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let res = st.dictionary.lock().detect_post_paste_correction(&req.original_inserted, &req.current_field_text);
-    ok(json!({"success": res.is_some(), "detected_correction": res}))
+    // Reuse the existing diff detector to find the single changed span.
+    let Some(cand) = voice_text::detect_post_paste_diff(&req.original_inserted, &req.current_field_text) else {
+        // No single-token/merge candidate (identical or a multi-word rewrite).
+        return ok(json!({
+            "success": false,
+            "detected_correction": Value::Null,
+            "status": "ignored_rewrite",
+            "observations": 0,
+        }));
+    };
+    let min_obs = voice_store::min_observations_from_env();
+    let res = st.dictionary.lock().observe_correction(
+        &cand.spoken,
+        &cand.replacement,
+        "paste",
+        &req.current_field_text,
+        req.language.as_deref(),
+        req.speaker_id.as_deref(),
+        req.session_id.as_deref(),
+        min_obs,
+    );
+    let status = res.get("status").and_then(Value::as_str).unwrap_or("observed").to_string();
+    let promoted = status == "promoted";
+    let detected = if status == "ignored_rewrite" || status == "ignored_formatting" {
+        Value::Null
+    } else {
+        json!({"spoken": cand.spoken, "replacement": cand.replacement, "added_via": if promoted { "learned" } else { "pending" }})
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("success".into(), json!(promoted));
+    out.insert("detected_correction".into(), detected);
+    if let Value::Object(m) = res {
+        for (k, v) in m {
+            if k != "detected_correction" {
+                out.insert(k, v);
+            }
+        }
+    }
+    ok(Value::Object(out))
 }
 
 // ---------------------------------------------------------------- packs

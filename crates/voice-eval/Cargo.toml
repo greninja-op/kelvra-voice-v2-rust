@@ -1,0 +1,22 @@
+[package]
+name = "voice-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Kelvra Voice offline evaluation harness: word/char error rate (WER/CER) and a CLI that scores an engine against reference transcripts, with and without dictionary post-processing"
+
+[[bin]]
+name = "kelvra-voice-eval"
+path = "src/main.rs"
+
+[dependencies]
+voice-config.workspace = true
+voice-store.workspace = true
+voice-engines.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

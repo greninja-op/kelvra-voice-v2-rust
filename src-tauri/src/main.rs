@@ -13,6 +13,48 @@ use std::time::Duration;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::oneshot;
 
+mod ptt;
+
+/// Set once the tray icon exists; closing the window only hides it when the tray can bring
+/// it back.
+static TRAY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Tray icon with Show window / Quit, so the app can keep listening with the window hidden.
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let show = MenuItem::with_id(app, "show", "Show window", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Kelvra Voice", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("kelvra-voice")
+        .tooltip("Kelvra Voice")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 /// True when something on `port` answers `/api/health` like Kelvra Voice.
 fn existing_voice_server(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
@@ -77,6 +119,7 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let cfg = voice_config::Config::from_env();
+    let data_dir = cfg.paths.data_dir.clone();
     let runtime = tokio::runtime::Runtime::new()?;
 
     let mut port = cfg.port;
@@ -113,8 +156,29 @@ fn main() -> anyhow::Result<()> {
     // The HUD is bundled into the app (frontendDist = ui/), as in KELVRA Bench. It reaches the
     // in-process server through window.KELVRA_BASE, which the page reads before any script runs.
     let base_init = format!("window.KELVRA_BASE = 'http://127.0.0.1:{port}';");
+    let ptt = ptt::Ptt::new(data_dir, runtime.handle().clone(), format!("http://127.0.0.1:{port}"));
     tauri::Builder::default()
         .manage(std::sync::Mutex::new(ServerHandle { shutdown: shutdown_tx }))
+        .manage(ptt.clone())
+        .invoke_handler(tauri::generate_handler![
+            ptt::ptt_get_config,
+            ptt::ptt_set_config,
+            ptt::ptt_capture_pause
+        ])
+        .on_window_event(|window, event| {
+            // With push to talk on, closing the HUD hides it to the tray so the shortcut keeps
+            // working; Quit in the tray menu exits. Without a tray, close quits as before.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" || !TRAY_READY.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let enabled = window.app_handle().try_state::<ptt::Ptt>().map(|p| p.enabled()).unwrap_or(false);
+                if enabled {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(move |app| {
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .initialization_script(&base_init)
@@ -127,11 +191,19 @@ fn main() -> anyhow::Result<()> {
                 .build()?;
             #[cfg(windows)]
             style_titlebar(&window);
+            match build_tray(app) {
+                Ok(()) => TRAY_READY.store(true, std::sync::atomic::Ordering::SeqCst),
+                Err(e) => tracing::warn!("tray icon unavailable, closing the window will quit: {e}"),
+            }
+            ptt.attach(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())?
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(p) = app.try_state::<ptt::Ptt>() {
+                    p.shutdown();
+                }
                 if let Some(h) = app.try_state::<std::sync::Mutex<ServerHandle>>() {
                     if let Ok(mut g) = h.lock() {
                         if let Some(tx) = g.shutdown.take() {

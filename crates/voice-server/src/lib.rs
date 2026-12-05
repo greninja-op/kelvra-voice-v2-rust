@@ -19,6 +19,7 @@ pub mod models;
 pub mod routes_audio;
 pub mod routes_dict;
 pub mod routes_engines;
+pub mod routes_learning;
 pub mod routes_misc;
 pub mod routes_stream;
 pub mod routes_transcribe;
@@ -43,6 +44,7 @@ pub use state::{build_state, build_state_with, AppState, StateOptions};
 use routes_audio as au;
 use routes_dict as di;
 use routes_engines as en;
+use routes_learning as le;
 use routes_misc as mi;
 use routes_stream as sm;
 use routes_transcribe as tr;
@@ -94,6 +96,13 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/flow/correct"),
     ("POST", "/api/command/apply"),
     ("POST", "/api/dictionary/auto-add"),
+    ("GET", "/api/learning/rules"),
+    ("GET", "/api/learning/candidates"),
+    ("POST", "/api/learning/candidates/accept"),
+    ("POST", "/api/learning/candidates/dismiss"),
+    ("DELETE", "/api/learning/rules/{phrase}"),
+    ("POST", "/api/learning/reset"),
+    ("GET", "/api/learning/metrics"),
     ("GET", "/api/app-profiles"),
     ("GET", "/api/transcription/engines"),
     ("POST", "/api/transcription/engine/select"),
@@ -180,6 +189,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/dictionary/suggestions/accept", post(di::accept_suggestion))
         .route("/api/dictionary/suggestions/dismiss", post(di::dismiss_suggestion))
         .route("/api/dictionary/auto-add", post(di::auto_add))
+        .route("/api/learning/rules", get(le::rules))
+        .route("/api/learning/candidates", get(le::candidates))
+        .route("/api/learning/candidates/accept", post(le::accept))
+        .route("/api/learning/candidates/dismiss", post(le::dismiss))
+        .route("/api/learning/rules/:phrase", delete(le::remove_rule))
+        .route("/api/learning/reset", post(le::reset))
+        .route("/api/learning/metrics", get(le::metrics))
         .route("/api/dictionary/packs", get(di::list_packs))
         .route("/api/dictionary/packs/:pack_name", get(di::get_pack))
         .route("/api/dictionary/packs/:pack_name/install", post(di::install_pack))

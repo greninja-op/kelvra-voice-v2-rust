@@ -7,6 +7,6 @@ pub mod config;
 pub mod latency;
 pub mod vault;
 
-pub use config::{Config, Paths};
+pub use config::{discover_base_dir, Config, Paths};
 pub use latency::{LatencyTracker, StageTimer, LATENCY_BUDGETS};
 pub use vault::CredentialVault;

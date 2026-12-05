@@ -9,6 +9,8 @@
 pub mod database;
 pub mod dictation_packs;
 pub mod dictionary;
+pub mod learning;
+pub mod phonetics;
 pub mod transcript_memory;
 
 pub use database::{
@@ -20,6 +22,8 @@ pub use dictation_packs::{
     PACK_ADDED_VIA_PREFIX, PACK_FORMAT_VERSION,
 };
 pub use dictionary::{CorrectionDictionary, WordRecord};
+pub use learning::{classify, context_hash, min_observations_from_env, CorrectionKind, DEFAULT_MIN_OBSERVATIONS, SUPPRESSION_DAYS};
+pub use phonetics::{levenshtein, normalized_distance, phonetically_similar, soundex};
 pub use transcript_memory::{
     is_correction, is_expired, normalize_conversation_id, now_epoch, parse_correction, redact_text,
     MAX_CONVERSATION_ID_LEN,

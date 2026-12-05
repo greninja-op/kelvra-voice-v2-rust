@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ptt-set-config"
+description = "Enables the ptt_set_config command without any pre-configured scope."
+commands.allow = ["ptt_set_config"]
+
+[[permission]]
+identifier = "deny-ptt-set-config"
+description = "Denies the ptt_set_config command without any pre-configured scope."
+commands.deny = ["ptt_set_config"]

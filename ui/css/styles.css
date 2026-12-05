@@ -3796,3 +3796,224 @@ select option {
   font-size: 13.5px;
   color: #736F66;
 }
+
+/* ============================================================
+   Phase B: adaptive learning review (Dictionary view)
+   Uses existing Kelvra tokens only; no new colors invented.
+   ============================================================ */
+.learning-section {
+  margin-top: var(--space-6, 24px);
+  padding-top: var(--space-5, 20px);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.learning-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3, 12px);
+  margin-bottom: var(--space-3, 12px);
+  flex-wrap: wrap;
+}
+
+.learning-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.learning-sub {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.learning-metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-bottom: var(--space-4, 16px);
+}
+
+.learning-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  min-width: 96px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+}
+
+.learning-metric .lm-value {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.1;
+}
+
+.learning-metric .lm-label {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.learning-metric.warn .lm-value {
+  color: var(--warning);
+}
+
+.learning-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4, 16px);
+}
+
+@media (max-width: 720px) {
+  .learning-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
+.learning-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+  margin-bottom: var(--space-2, 8px);
+}
+
+.learning-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border-radius: var(--radius-xs, 4px);
+  padding: 1px 7px;
+}
+
+.learning-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.learning-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.5;
+  padding: 10px 12px;
+  background: var(--bg-panel);
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+}
+
+.learning-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+  transition: border-color var(--duration-fast, 150ms) ease;
+}
+
+.learning-row:hover {
+  border-color: var(--border-strong);
+}
+
+.learning-row.conflict {
+  border-color: var(--accent-coral-border);
+  background: var(--accent-coral-subtle);
+}
+
+.learning-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.lr-wrong {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lr-arrow {
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.lr-right {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-coral);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.learning-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.lr-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-tertiary);
+  background: var(--bg-elevated);
+  border-radius: var(--radius-xs, 4px);
+  padding: 1px 6px;
+}
+
+.lr-badge.warn {
+  color: var(--accent-coral);
+  background: var(--accent-coral-subtle);
+}
+
+.lr-evidence,
+.lr-progress {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.turn-body p.turn-editing {
+  outline: 1px solid var(--accent-coral);
+  border-radius: var(--radius-xs, 4px);
+  background: var(--accent-coral-subtle);
+  padding: 4px 6px;
+}
+
+.inline-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.inline-confirm .ic-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .learning-row {
+    transition: none;
+  }
+}

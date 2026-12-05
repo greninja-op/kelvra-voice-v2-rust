@@ -10,12 +10,15 @@
 //! - Python's Ollama path sent a fixed prompt without any audio and returned the
 //!   LLM reply as the transcript. Ollama cannot transcribe audio, so the ollama
 //!   sub-mode returns an error from `end_session`; `check_ollama_alive` is kept.
-use super::{PartialItem, PartialQueue, TranscriptionEngine};
+use super::{clamp_hint, PartialItem, PartialQueue, TranscriptionEngine, VocabularyHint};
+use crate::audio::{sniff_container, wav_from_pcm16, AudioContainer};
+use crate::streaming::{default_redecode_interval, BatchDecoder, CloudRedecodeStream, DecodeFuture, RedecodeConfig, StreamSession};
 use crate::util::http_client;
 use crate::Endpoints;
 use async_trait::async_trait;
 use reqwest::multipart::{Form, Part};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use voice_config::Config;
@@ -36,6 +39,8 @@ pub struct ModelApiEngine {
     client: reqwest::Client,
     state: AsyncMutex<ApiState>,
     partials: PartialQueue,
+    redecode_interval: parking_lot::Mutex<Duration>,
+    hint: parking_lot::Mutex<Option<Arc<dyn VocabularyHint>>>,
 }
 
 impl ModelApiEngine {
@@ -53,7 +58,19 @@ impl ModelApiEngine {
             client: http_client(),
             state: AsyncMutex::new(ApiState::default()),
             partials: PartialQueue::default(),
+            redecode_interval: parking_lot::Mutex::new(default_redecode_interval()),
+            hint: parking_lot::Mutex::new(None),
         }
+    }
+
+    /// Install the vocabulary-hint provider (cloud sub-mode only uses it).
+    pub fn set_vocabulary_hint(&self, hint: Arc<dyn VocabularyHint>) {
+        *self.hint.lock() = Some(hint);
+    }
+
+    fn resolve_hint(&self, language: Option<&str>) -> Option<String> {
+        let provider = self.hint.lock().clone();
+        clamp_hint(provider.and_then(|p| p.hint(language)))
     }
 
     /// Probe the local Ollama daemon (1.5 s timeout, never errors).
@@ -80,13 +97,58 @@ impl ModelApiEngine {
         })
     }
 
+    fn cloud_request(&self) -> OpenAiRequest {
+        self.cloud_request_for(None)
+    }
+
+    fn cloud_request_for(&self, language: Option<&str>) -> OpenAiRequest {
+        OpenAiRequest {
+            client: self.client.clone(),
+            base: self.openai_api_base.clone(),
+            key: self.api_key.clone(),
+            prompt: self.resolve_hint(language),
+        }
+    }
+
     async fn transcribe_cloud(&self, audio: Vec<u8>) -> anyhow::Result<String> {
+        // Raw PCM from feed_audio becomes a real WAV; container bytes pass through.
+        let audio = if sniff_container(&audio) == AudioContainer::Unknown {
+            wav_from_pcm16(&audio[..audio.len() & !1], 16_000, 1)
+        } else {
+            audio
+        };
+        self.cloud_request().send(audio).await
+    }
+
+    /// Interval between re-decode requests while streaming.
+    pub fn set_redecode_interval(&self, interval: Duration) {
+        *self.redecode_interval.lock() = interval;
+    }
+}
+
+/// One OpenAI `whisper-1` call, owned so it can run in a background task.
+#[derive(Clone)]
+struct OpenAiRequest {
+    client: reqwest::Client,
+    base: String,
+    key: String,
+    /// Whisper `prompt` biasing hint (domain vocabulary), already clamped.
+    prompt: Option<String>,
+}
+
+impl OpenAiRequest {
+    async fn send(&self, audio: Vec<u8>) -> anyhow::Result<String> {
         let part = Part::bytes(audio).file_name("audio.wav").mime_str("audio/wav")?;
-        let form = Form::new().part("file", part).text("model", "whisper-1");
+        let mut form = Form::new().part("file", part).text("model", "whisper-1");
+        if let Some(prompt) = self.prompt.clone() {
+            if !prompt.is_empty() {
+                form = form.text("prompt", prompt);
+            }
+        }
         let resp = self
             .client
-            .post(format!("{}/audio/transcriptions", self.openai_api_base))
-            .bearer_auth(&self.api_key)
+            .post(format!("{}/audio/transcriptions", self.base))
+            .bearer_auth(&self.key)
             .multipart(form)
             .timeout(Duration::from_secs(30))
             .send()
@@ -99,6 +161,13 @@ impl ModelApiEngine {
         }
         tracing::warn!("Cloud Whisper API returned HTTP {status}");
         anyhow::bail!("Cloud Whisper API returned HTTP {status}")
+    }
+}
+
+impl BatchDecoder for OpenAiRequest {
+    fn decode_wav(&self, wav: Vec<u8>, _language: Option<String>) -> DecodeFuture {
+        let req = self.clone();
+        Box::pin(async move { req.send(wav).await })
     }
 }
 
@@ -123,6 +192,13 @@ impl TranscriptionEngine for ModelApiEngine {
     }
     fn is_cloud(&self) -> bool {
         self.sub_mode == "cloud"
+    }
+    fn streaming_type(&self) -> &'static str {
+        if self.sub_mode == "cloud" {
+            "redecode"
+        } else {
+            "chunked"
+        }
     }
     fn status_info(&self) -> Value {
         json!({
@@ -169,6 +245,32 @@ impl TranscriptionEngine for ModelApiEngine {
             return self.transcribe_cloud(buf).await;
         }
         anyhow::bail!("Ollama sub-mode cannot transcribe audio (Ollama serves text models only).")
+    }
+
+    async fn cancel_session(&self) {
+        let mut st = self.state.lock().await;
+        st.active = false;
+        st.buffer.clear();
+        self.partials.clear();
+    }
+
+    fn open_stream(&self, language: Option<&str>) -> Option<anyhow::Result<Box<dyn StreamSession>>> {
+        if self.sub_mode != "cloud" {
+            return Some(Err(anyhow::anyhow!("Ollama sub-mode cannot transcribe audio (Ollama serves text models only).")));
+        }
+        if !self.is_ready() {
+            return Some(Err(anyhow::anyhow!(
+                "OpenAI API key not configured (OPENAI_API_KEY); Model/API cloud cannot transcribe."
+            )));
+        }
+        Some(Ok(Box::new(CloudRedecodeStream::new(
+            "model_api",
+            self.display_name(),
+            Arc::new(self.cloud_request_for(language)),
+            None,
+            *self.redecode_interval.lock(),
+            RedecodeConfig::CLOUD,
+        ))))
     }
 
     fn pop_partial(&self) -> Option<PartialItem> {

@@ -179,6 +179,20 @@ impl TranscriptionEngine for MacOSNativeEngine {
         Ok(self.final_transcript.lock().clone())
     }
 
+    async fn cancel_session(&self) {
+        let mut st = self.state.lock().await;
+        st.active = false;
+        drop(st.stdin.take());
+        if let Some(mut child) = st.child.take() {
+            let _ = child.kill().await;
+        }
+        if let Some(reader) = st.reader.take() {
+            reader.abort();
+        }
+        self.partials.clear();
+        self.final_transcript.lock().clear();
+    }
+
     fn pop_partial(&self) -> Option<PartialItem> {
         self.partials.pop()
     }

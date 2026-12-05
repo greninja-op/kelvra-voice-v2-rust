@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./css/shared_tokens.css?v=2.18.0" />
   <link rel="stylesheet" href="./css/styles.css?v=2.18.0" />
   <link rel="stylesheet" href="./css/kelvra_controls.css?v=2.18.0" />
+  <link rel="stylesheet" href="./css/desktop_ptt.css?v=2.18.0" />
 </head>
 <body class="claude-theme" style="background-color: #262624; color: #F5F1EA;">
   <!-- Top bar: wordmark and on-device status -->
@@ -409,6 +410,39 @@
               </tbody>
             </table>
           </div>
+
+          <!-- Phase B: adaptive learning review (learned rules + candidates + metrics) -->
+          <section class="learning-section" id="learningSection">
+            <div class="learning-section-head">
+              <h2 class="learning-title">Learning</h2>
+              <span class="learning-sub">Rules the app learned from your edits. Review, accept, or remove.</span>
+            </div>
+
+            <div class="learning-metrics-strip" id="learningMetricsStrip">
+              <!-- Populated by app.js: corrections per 100 words, rules learned, regressions -->
+            </div>
+
+            <div class="learning-columns">
+              <div class="learning-col">
+                <div class="learning-col-head">
+                  <span>Learned</span>
+                  <span class="learning-count" id="learnedRulesCount">0</span>
+                </div>
+                <div class="learning-list" id="learnedRulesList">
+                  <!-- Populated by app.js -->
+                </div>
+              </div>
+              <div class="learning-col">
+                <div class="learning-col-head">
+                  <span>Pending</span>
+                  <span class="learning-count" id="learningCandidatesCount">0</span>
+                </div>
+                <div class="learning-list" id="learningCandidatesList">
+                  <!-- Populated by app.js -->
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -799,5 +833,6 @@
   <script src="./js/app.js?v=2.18.0"></script>
   <script src="./js/kelvra_controls.js?v=2.18.0"></script>
   <script src="./js/controls_auto.js?v=2.18.0"></script>
+  <script src="./js/desktop_ptt.js?v=2.18.0"></script>
 </body>
 </html>

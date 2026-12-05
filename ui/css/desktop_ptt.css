@@ -1,0 +1,129 @@
+/* Kelvra Voice desktop push-to-talk: Settings card and in-app transcript toast.
+   Tokens from shared_tokens.css; no new colours. */
+
+.ptt-card .ptt-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+}
+.ptt-card .ptt-inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.ptt-field-label {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.ptt-key-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.ptt-key-button {
+  min-width: 132px;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ptt-key-button:hover { background: var(--bg-hover); }
+.ptt-key-button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+.ptt-key-button.capturing {
+  background: var(--accent-coral-subtle);
+  color: var(--accent-coral);
+}
+.ptt-key-button:disabled { color: var(--text-disabled); cursor: default; }
+.ptt-hint {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+.ptt-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.ptt-status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: #8A867E;
+}
+.ptt-status-dot[data-state="complete"] { background: var(--color-success-dot); }
+.ptt-status-dot[data-state="blocked"] { background: var(--color-warning-dot); }
+.ptt-status-dot[data-state="error"] { background: var(--color-danger-dot); }
+
+.ptt-toast {
+  position: fixed;
+  right: var(--space-6);
+  bottom: var(--space-6);
+  z-index: 9000;
+  width: min(420px, calc(100vw - 48px));
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 260ms cubic-bezier(0.32, 0.72, 0, 1), transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.ptt-toast.shown {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.ptt-toast-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ptt-toast-title {
+  flex: 1;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.ptt-toast-btn {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ptt-toast-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.ptt-toast-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.ptt-toast-text {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-base);
+  line-height: 1.6;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ptt-toast { transition: opacity 120ms linear; transform: none; }
+  .ptt-key-button, .ptt-toast-btn { transition: none; }
+}

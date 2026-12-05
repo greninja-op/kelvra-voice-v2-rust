@@ -28,6 +28,7 @@ pub use model_api::ModelApiEngine;
 pub use sarvam::SarvamEngine;
 pub use windows_local::{StreamingVad, WindowsLocalEngine};
 
+use crate::streaming::{EngineLeases, StreamSession};
 use crate::Endpoints;
 
 /// One queued partial. Serialises exactly like the Python queue items: a plain
@@ -69,6 +70,45 @@ impl PartialItem {
     }
 }
 
+/// Supplies a Whisper `prompt` biasing hint (domain vocabulary) for cloud
+/// engines. Implemented by the server over the correction dictionary; the
+/// engine passes the string through as the `prompt` form field.
+pub trait VocabularyHint: Send + Sync {
+    /// Hint text for a language scope, or `None` when there is nothing to bias.
+    fn hint(&self, language: Option<&str>) -> Option<String>;
+}
+
+/// Hard cap for a Whisper `prompt` (~200 tokens). Trimmed on a word boundary.
+pub const MAX_HINT_CHARS: usize = 800;
+
+/// Clamp a hint to [`MAX_HINT_CHARS`] on a whitespace boundary; `None`/empty
+/// stays `None`.
+pub fn clamp_hint(hint: Option<String>) -> Option<String> {
+    let h = hint?;
+    let h = h.trim();
+    if h.is_empty() {
+        return None;
+    }
+    if h.chars().count() <= MAX_HINT_CHARS {
+        return Some(h.to_string());
+    }
+    let mut out = String::new();
+    for word in h.split_whitespace() {
+        if out.chars().count() + word.chars().count() + 1 > MAX_HINT_CHARS {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() {
+        Some(h.chars().take(MAX_HINT_CHARS).collect())
+    } else {
+        Some(out)
+    }
+}
+
 /// Thread-safe FIFO of partials (Python `asyncio.Queue`).
 #[derive(Debug, Default)]
 pub struct PartialQueue(Mutex<VecDeque<PartialItem>>);
@@ -98,7 +138,9 @@ pub trait TranscriptionEngine: Send + Sync {
     fn engine_id(&self) -> &'static str;
     fn display_name(&self) -> String;
     fn is_ready(&self) -> bool;
-    /// `smooth` (per-token partials) or `chunked` (window updates).
+    /// `smooth` (per-token partials), `chunked` (window re-decodes of the
+    /// growing utterance, on-device) or `redecode` (periodic re-upload of the
+    /// growing utterance to a batch-only cloud API).
     fn streaming_type(&self) -> &'static str {
         "chunked"
     }
@@ -131,6 +173,17 @@ pub trait TranscriptionEngine: Send + Sync {
     /// Python `_last_detected_language` (Sarvam only).
     fn last_detected_language(&self) -> Option<String> {
         None
+    }
+    /// A private per-utterance streaming session. `None` means the engine has
+    /// no private session type; the facade then leases the shared engine
+    /// exclusively (see [`crate::streaming::SharedEngineSession`]).
+    /// `Some(Err)` means the engine cannot stream right now (no model, no key).
+    fn open_stream(&self, _language: Option<&str>) -> Option<anyhow::Result<Box<dyn StreamSession>>> {
+        None
+    }
+    /// Drop the shared session without producing a transcript or uploading.
+    async fn cancel_session(&self) {
+        let _ = self.drain_partials();
     }
 }
 
@@ -191,6 +244,8 @@ pub struct EngineRegistry {
     pub parts: RegistryParts,
     order: Vec<(&'static str, Arc<dyn TranscriptionEngine>)>,
     sel: Mutex<Selection>,
+    /// Exclusive use of engines streamed through their shared state.
+    pub leases: EngineLeases,
 }
 
 impl EngineRegistry {
@@ -212,6 +267,7 @@ impl EngineRegistry {
             parts,
             order,
             sel: Mutex::new(Selection { preference: default_preference.to_string(), active_engine_id: "windows_local" }),
+            leases: EngineLeases::default(),
         };
         let resolved = reg.resolve_engine_id(default_preference);
         reg.sel.lock().active_engine_id = resolved;

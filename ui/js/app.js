@@ -293,6 +293,11 @@ class EchoScribeApp {
 
       // Escape closes palette, artifact, or diff preview
       if (e.key === "Escape") {
+        // Esc while dictating discards the take (CANCEL on the live stream).
+        if (this.isRecording) {
+          spaceDown = false;
+          this.cancelRecording();
+        }
         this.closePalette();
         this.closeArtifact();
         this.discardCommandEdit();
@@ -448,6 +453,13 @@ class EchoScribeApp {
     }
     this.isRecording = true;
     this.isPaused = false;
+    this.recordingGen = (this.recordingGen || 0) + 1;
+    const gen = this.recordingGen;
+    // Where the final text goes is decided when recording starts (notetaker,
+    // scratchpad and transforms clear their flags before calling stop).
+    this.dictationTarget = this.currentDictationTarget();
+    const helper = (typeof window !== "undefined" && window.KelvraPartials) || null;
+    this.partialsState = helper ? helper.emptyState() : { text: "", seq: 0, isFinal: false };
 
     this.composerMicBtn.classList.add("recording");
     this.composerMicBtn.classList.remove("is-paused");
@@ -469,65 +481,28 @@ class EchoScribeApp {
     this.liveReplacementsContainer.innerHTML = "";
     this.liveStreamMeta.innerText = `Recording · Tone: ${this.activeTone}`;
 
-    // Initialize audio reactivity & real MediaRecorder recording
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       const audioConstraints = (this.selectedAudioDeviceId && this.selectedAudioDeviceId !== "default")
         ? { audio: { deviceId: { exact: this.selectedAudioDeviceId } } }
         : { audio: true };
 
       navigator.mediaDevices.getUserMedia(audioConstraints)
-        .then((stream) => {
+        .then(async (stream) => {
+          if (gen !== this.recordingGen || !this.isRecording) {
+            // Released (or cancelled) before the microphone opened.
+            stream.getTracks().forEach((track) => track.stop());
+            return;
+          }
           this.mediaStream = stream;
           this.audioChunks = [];
-
-          // Start actual MediaRecorder
+          // The recorder is the fallback: its blob is uploaded only if the
+          // live stream is unavailable or drops before the final arrives.
+          this.startBlobRecorder(stream);
           try {
-            let mimeType = "";
-            if (typeof MediaRecorder !== "undefined") {
-              if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
-                mimeType = "audio/webm;codecs=opus";
-              } else if (MediaRecorder.isTypeSupported("audio/webm")) {
-                mimeType = "audio/webm";
-              } else if (MediaRecorder.isTypeSupported("audio/ogg;codecs=opus")) {
-                mimeType = "audio/ogg;codecs=opus";
-              }
-              const options = mimeType ? { mimeType } : {};
-              this.mediaRecorder = new MediaRecorder(stream, options);
-              this.mediaRecorder.ondataavailable = (e) => {
-                if (e.data && e.data.size > 0) {
-                  this.audioChunks.push(e.data);
-                }
-              };
-              this.mediaRecorder.start(100);
-            }
-          } catch (recErr) {
-            console.warn("MediaRecorder init error:", recErr);
-          }
-
-          try {
-            const AudioCtx = window.AudioContext || window.webkitAudioContext;
-            if (AudioCtx) {
-              this.audioContext = new AudioCtx();
-              this.audioAnalyser = this.audioContext.createAnalyser();
-              this.audioAnalyser.fftSize = 64;
-              const source = this.audioContext.createMediaStreamSource(stream);
-              source.connect(this.audioAnalyser);
-              const dataArray = new Uint8Array(this.audioAnalyser.frequencyBinCount);
-
-              const updatePulse = () => {
-                if (!this.isRecording || this.isPaused) return;
-                this.audioAnalyser.getByteFrequencyData(dataArray);
-                let sum = 0;
-                for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
-                const avg = sum / dataArray.length;
-                const intensity = Math.min(2.2, Math.max(0.7, avg / 24));
-                this.composerMicBtn?.style.setProperty("--audio-intensity", intensity.toFixed(2));
-                this.pulseAnimFrame = requestAnimationFrame(updatePulse);
-              };
-              this.pulseAnimFrame = requestAnimationFrame(updatePulse);
-            }
+            await this.startLiveStream(stream, gen);
           } catch (e) {
-            console.debug("Audio analyzer note:", e);
+            console.debug("Live streaming unavailable, transcribing after stop:", e);
+            if (gen === this.recordingGen && this.isRecording) this.startPulseAnalyser(stream, null, null);
           }
         })
         .catch((err) => {
@@ -535,48 +510,247 @@ class EchoScribeApp {
           this.liveTranscriptText.innerHTML = `<span style="color: var(--accent-coral); display: inline-flex; align-items: center; gap: 6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>Microphone access error. Please ensure microphone permissions are granted.</span>`;
         });
     }
-
-    this.partialsStreamActive = false;
-    this.startPartialsStream();
   }
 
-  // P1-7 live partials subscription (text-only SSE, textContent-only render).
-  // Words appear while still speaking; the final event reconciles (replaces)
-  // shown partials so no ghost text survives. No audio on this path.
-  startPartialsStream() {
-    this.stopPartialsStream();
-    const helper = (typeof window !== "undefined" && window.KelvraPartials) || null;
-    if (!helper || typeof EventSource === "undefined") return;
+  currentDictationTarget() {
+    if (this.isNotetakerRecording && this.activeNote) return "notetaker";
+    if (this.scratchpadRecording && this.scratchpadTextarea) return "scratchpad";
+    if (this.activeView === "transforms" && this.transformSourceInput) return "transforms";
+    return "thread";
+  }
+
+  startBlobRecorder(stream) {
     try {
-      const sid = (typeof crypto !== "undefined" && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : `voice-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-      this.partialsSessionId = sid;
-      this.partialsState = helper.emptyState();
-      const source = new EventSource(`/api/transcribe/stream?session=${encodeURIComponent(sid)}`);
-      this.partialsSource = source;
-      source.onmessage = (ev) => {
-        let data = null;
-        try { data = JSON.parse(ev.data); } catch (e) { return; }
-        const next = helper.applyStreamEvent(this.partialsState, data);
-        if (next === this.partialsState) return; // stale / duplicate: drop
-        this.partialsState = next;
-        this.partialsStreamActive = true;
-        if (this.liveTranscriptText) this.renderPartialTranscript(next);
-        if (this.liveStreamMeta) {
-          this.liveStreamMeta.textContent = next.isFinal
-            ? `Finalized · Tone: ${this.activeTone}`
-            : `Live · Tone: ${this.activeTone}`;
+      let mimeType = "";
+      if (typeof MediaRecorder !== "undefined") {
+        if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+          mimeType = "audio/webm;codecs=opus";
+        } else if (MediaRecorder.isTypeSupported("audio/webm")) {
+          mimeType = "audio/webm";
+        } else if (MediaRecorder.isTypeSupported("audio/ogg;codecs=opus")) {
+          mimeType = "audio/ogg;codecs=opus";
         }
-        if (next.isFinal) this.stopPartialsStream();
+        const options = mimeType ? { mimeType } : {};
+        this.mediaRecorder = new MediaRecorder(stream, options);
+        this.mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) {
+            this.audioChunks.push(e.data);
+          }
+        };
+        this.mediaRecorder.start(100);
+      }
+    } catch (recErr) {
+      console.warn("MediaRecorder init error:", recErr);
+    }
+  }
+
+  startPulseAnalyser(stream, ctx, source) {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!ctx) {
+        if (!AudioCtx) return;
+        ctx = new AudioCtx();
+        source = ctx.createMediaStreamSource(stream);
+        this.audioContext = ctx;
+      }
+      this.audioAnalyser = ctx.createAnalyser();
+      this.audioAnalyser.fftSize = 64;
+      source.connect(this.audioAnalyser);
+      const dataArray = new Uint8Array(this.audioAnalyser.frequencyBinCount);
+      const updatePulse = () => {
+        if (!this.isRecording || this.isPaused) return;
+        this.audioAnalyser.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+        const avg = sum / dataArray.length;
+        const intensity = Math.min(2.2, Math.max(0.7, avg / 24));
+        this.composerMicBtn?.style.setProperty("--audio-intensity", intensity.toFixed(2));
+        this.pulseAnimFrame = requestAnimationFrame(updatePulse);
       };
-      source.onerror = () => {
-        // Stream unavailable: simulation fallback keeps rendering. Close so a
-        // dead voice service does not hold a retrying connection per session.
-        this.stopPartialsStream();
-      };
+      this.pulseAnimFrame = requestAnimationFrame(updatePulse);
     } catch (e) {
-      this.stopPartialsStream();
+      console.debug("Audio analyzer note:", e);
+    }
+  }
+
+  // Live dictation: 16 kHz mono PCM16 frames (~100 ms) over /ws/transcribe.
+  // The server answers PARTIAL_TRANSCRIPT (confirmed + tentative) while
+  // speaking and one FINAL_TRANSCRIPT after FINISH.
+  streamSocketUrl() {
+    const base = (typeof window !== "undefined" && window.KELVRA_BASE) || window.location.origin;
+    const u = new URL("/ws/transcribe", base);
+    u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+    return u.toString();
+  }
+
+  async startLiveStream(stream, gen) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (typeof WebSocket === "undefined" || !AudioCtx || typeof AudioWorkletNode === "undefined") {
+      throw new Error("Live streaming is not supported in this view");
+    }
+    const ws = new WebSocket(this.streamSocketUrl());
+    ws.binaryType = "arraybuffer";
+    const live = {
+      ws, ctx: null, node: null, session: null,
+      finalHandled: false, finishing: false, cancelled: false,
+      lastError: "", onFlushed: null, finalTimer: null,
+    };
+    ws.onmessage = (ev) => this.handleStreamFrame(live, ev.data);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("WebSocket connect timeout")), 3000);
+      ws.onopen = () => { clearTimeout(timer); resolve(); };
+      ws.onerror = () => { clearTimeout(timer); reject(new Error("WebSocket unavailable")); };
+    }).catch((e) => {
+      try { ws.close(); } catch (_) {}
+      throw e;
+    });
+
+    let ctx = null;
+    let source = null;
+    try {
+      // Let the browser resample when it can; the worklet handles any rate.
+      ctx = new AudioCtx({ sampleRate: 16000 });
+      source = ctx.createMediaStreamSource(stream);
+    } catch (e) {
+      this.closeAudioContext(ctx);
+      ctx = new AudioCtx();
+      source = ctx.createMediaStreamSource(stream);
+    }
+    live.ctx = ctx;
+    try {
+      if (ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
+      await ctx.audioWorklet.addModule("./js/pcm_worklet.js?v=2.18.0");
+      const node = new AudioWorkletNode(ctx, "kelvra-pcm-16k", {
+        processorOptions: { targetRate: 16000, frameSamples: 1600 },
+      });
+      const sink = ctx.createGain();
+      sink.gain.value = 0;
+      source.connect(node);
+      node.connect(sink);
+      sink.connect(ctx.destination);
+      node.port.onmessage = (e) => {
+        const d = e.data;
+        if (d instanceof ArrayBuffer) {
+          if (!this.isPaused && live.ws.readyState === WebSocket.OPEN) live.ws.send(d);
+        } else if (d && d.type === "flushed" && live.onFlushed) {
+          const cb = live.onFlushed;
+          live.onFlushed = null;
+          cb();
+        }
+      };
+      live.node = node;
+    } catch (e) {
+      this.teardownLive(live);
+      throw e;
+    }
+    if (gen !== this.recordingGen || !this.isRecording) {
+      // Stopped while connecting: the blob recorder already covers this take.
+      this.teardownLive(live);
+      return;
+    }
+    ws.onerror = null;
+    ws.onclose = () => this.handleStreamClosed(live);
+    this.live = live;
+    this.audioContext = ctx;
+    this.startPulseAnalyser(stream, ctx, source);
+  }
+
+  teardownLive(live) {
+    if (!live) return;
+    if (live.finalTimer) { clearTimeout(live.finalTimer); live.finalTimer = null; }
+    live.onFlushed = null;
+    if (live.node) {
+      try { live.node.port.onmessage = null; live.node.disconnect(); } catch (_) {}
+      live.node = null;
+    }
+    if (live.ctx) {
+      if (this.audioContext === live.ctx) this.audioContext = null;
+      this.closeAudioContext(live.ctx);
+      live.ctx = null;
+    }
+    try {
+      live.ws.onclose = null;
+      if (live.ws.readyState === WebSocket.OPEN || live.ws.readyState === WebSocket.CONNECTING) live.ws.close();
+    } catch (_) {}
+    if (this.live === live) this.live = null;
+  }
+
+  streamErrorText(msg) {
+    const detail = typeof msg.detail === "string" ? msg.detail : "";
+    switch (msg.error) {
+      case "local_only":
+        return "Local-only mode is on: the selected cloud engine is blocked.";
+      case "engine_unavailable":
+        return detail ? detail.split(/[:.]/)[0] : "No speech engine available.";
+      case "engine_busy":
+        return "Speech engine is busy with another session.";
+      case "decode_failed":
+        return detail ? `Transcription error: ${detail.slice(0, 100)}` : "Transcription error.";
+      default:
+        return "Live transcription error.";
+    }
+  }
+
+  showStreamNotice(text) {
+    if (this.liveStreamMeta) this.liveStreamMeta.textContent = text;
+  }
+
+  handleStreamFrame(live, raw) {
+    if (typeof raw !== "string") return;
+    let msg = null;
+    try { msg = JSON.parse(raw); } catch (e) { return; }
+    if (!msg || typeof msg !== "object") return;
+    switch (msg.type) {
+      case "STREAM_READY":
+        live.session = msg.session || null;
+        return;
+      case "ERROR":
+        live.lastError = this.streamErrorText(msg);
+        this.showStreamNotice(live.lastError);
+        return;
+      case "PARTIAL_TRANSCRIPT": {
+        if (live.finalHandled || live.cancelled || msg.ack || !msg.text) return;
+        if (live.session && msg.session && msg.session !== live.session) return;
+        const helper = (typeof window !== "undefined" && window.KelvraPartials) || null;
+        const ev = { type: "partial", text: msg.text, confirmed: msg.confirmed, tentative: msg.tentative, seq: msg.seq };
+        const next = helper
+          ? helper.applyStreamEvent(this.partialsState, ev)
+          : { text: msg.text, confirmed: msg.confirmed, tentative: msg.tentative, seq: msg.seq, isFinal: false };
+        if (next === this.partialsState) return; // stale or duplicate seq
+        this.partialsState = next;
+        if (this.liveTranscriptText) this.renderPartialTranscript(next);
+        if (this.isRecording && !this.isPaused && !live.lastError) {
+          this.showStreamNotice(`Live · Tone: ${this.activeTone}`);
+        }
+        return;
+      }
+      case "FINAL_TRANSCRIPT": {
+        if (live.finalHandled || live.cancelled) return;
+        live.finalHandled = true;
+        this.teardownLive(live);
+        this.deliverFinalTranscript(msg.payload || {}, live.target, live.lastError);
+        return;
+      }
+      case "CANCELLED":
+        this.teardownLive(live);
+        return;
+      default:
+        return;
+    }
+  }
+
+  handleStreamClosed(live) {
+    if (live.finalHandled || live.cancelled) return;
+    if (live.finishing) {
+      // Socket dropped before the final: transcribe the recorded take instead.
+      live.finalHandled = true;
+      this.teardownLive(live);
+      this.uploadRecordedBlob(live.target);
+      return;
+    }
+    if (this.live === live) {
+      this.teardownLive(live);
+      this.showStreamNotice("Live stream lost; transcribing after stop");
     }
   }
 
@@ -603,13 +777,6 @@ class EchoScribeApp {
       nodes.push(s);
     }
     this.liveTranscriptText.replaceChildren(...nodes);
-  }
-
-  stopPartialsStream() {
-    if (this.partialsSource) {
-      try { this.partialsSource.close(); } catch (_) {}
-      this.partialsSource = null;
-    }
   }
 
   togglePause() {
@@ -660,17 +827,11 @@ class EchoScribeApp {
     }
   }
 
-  stopRecording() {
-    if (!this.isRecording) return;
-    this.isRecording = false;
-    this.isPaused = false;
-    this.stopPartialsStream();
-
+  resetRecordingUi() {
     if (this.pulseAnimFrame) {
       cancelAnimationFrame(this.pulseAnimFrame);
       this.pulseAnimFrame = null;
     }
-
     this.composerMicBtn.classList.remove("recording", "is-paused");
     this.composerMicBtn.style.removeProperty("--audio-intensity");
     this.composerPill.classList.remove("recording");
@@ -678,114 +839,224 @@ class EchoScribeApp {
       this.composerPauseBtn.style.display = "none";
       this.composerPauseBtn.classList.remove("active-paused");
     }
+  }
 
-    // Indicate processing to the user
-    this.liveStreamMeta.innerText = "Transcribing";
+  // Stop the microphone, the recorder (without uploading) and the audio graph.
+  stopMediaCapture() {
+    if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
+      this.mediaRecorder.onstop = null;
+      try { this.mediaRecorder.stop(); } catch (_) {}
+    }
+    if (this.mediaStream) {
+      this.mediaStream.getTracks().forEach((track) => track.stop());
+      this.mediaStream = null;
+    }
+    if (this.audioContext) {
+      this.closeAudioContext(this.audioContext);
+      this.audioContext = null;
+    }
+  }
+
+  closeAudioContext(ctx) {
+    if (!ctx || ctx.state === "closed") return;
+    try {
+      const p = ctx.close();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) {}
+  }
+
+  showTranscribingHint() {
     this.liveTranscriptText.innerHTML = `<span style="color: var(--accent-coral); font-family: var(--font-mono); font-size: 12px; display: inline-flex; align-items: center; gap: 6px;"><span class="status-dot" style="color: var(--accent-coral);">●</span> Transcribing</span>`;
+  }
 
-    const finalizeAndTranscribe = async () => {
-      try {
-        if (this.mediaStream) {
-          this.mediaStream.getTracks().forEach((track) => track.stop());
-          this.mediaStream = null;
-        }
-        if (this.audioContext) {
-          try { this.audioContext.close(); } catch(e) {}
-          this.audioContext = null;
-        }
+  stopRecording() {
+    if (!this.isRecording) return;
+    this.isRecording = false;
+    this.isPaused = false;
+    this.resetRecordingUi();
+    const target = this.dictationTarget || "thread";
+    const live = this.live;
+    this.liveStreamMeta.innerText = (live && live.lastError) ? live.lastError : "Transcribing";
 
-        if (!this.audioChunks || this.audioChunks.length === 0) {
-          this.liveStreamingTurn.style.display = "none";
+    if (live && live.ws.readyState === WebSocket.OPEN) {
+      live.finishing = true;
+      live.target = target;
+      if (!this.partialsState || !this.partialsState.text) this.showTranscribingHint();
+      const sendFinish = () => {
+        if (live.finalHandled) return;
+        this.stopMediaCapture();
+        try {
+          live.ws.send(JSON.stringify({ action: "FINISH", tone: this.activeTone, apply_dictionary: true }));
+        } catch (e) {
+          this.handleStreamClosed(live);
           return;
         }
+        live.finalTimer = setTimeout(() => {
+          if (live.finalHandled) return;
+          live.finalHandled = true;
+          this.teardownLive(live);
+          this.uploadRecordedBlob(target);
+        }, 20000);
+      };
+      if (!live.node) {
+        sendFinish();
+        return;
+      }
+      // Flush the partly filled PCM frame first so the tail of speech is sent.
+      live.onFlushed = sendFinish;
+      try {
+        live.node.port.postMessage({ type: "flush" });
+      } catch (e) {
+        live.onFlushed = null;
+        sendFinish();
+        return;
+      }
+      setTimeout(() => {
+        if (live.onFlushed) {
+          live.onFlushed = null;
+          sendFinish();
+        }
+      }, 400);
+      return;
+    }
 
+    // No live stream: upload the recorded take after stop.
+    this.showTranscribingHint();
+    this.uploadRecordedBlob(target);
+  }
+
+  // Esc while recording: discard the take (no final, no history).
+  cancelRecording() {
+    if (!this.isRecording) return;
+    this.isRecording = false;
+    this.isPaused = false;
+    this.recordingGen = (this.recordingGen || 0) + 1;
+    this.resetRecordingUi();
+    const live = this.live;
+    if (live) {
+      live.cancelled = true;
+      live.finalHandled = true;
+      try {
+        if (live.ws.readyState === WebSocket.OPEN) live.ws.send(JSON.stringify({ action: "CANCEL" }));
+      } catch (_) {}
+      this.teardownLive(live);
+    }
+    this.stopMediaCapture();
+    this.audioChunks = [];
+    this.liveStreamingTurn.style.display = "none";
+    if (this.isNotetakerRecording) this.toggleNotetakerRecord();
+    if (this.scratchpadRecording) this.toggleScratchpadDictation();
+  }
+
+  // Fallback path: one blob upload to /api/transcribe after the recorder stops.
+  uploadRecordedBlob(target) {
+    const run = async () => {
+      this.stopMediaCapture();
+      let data = null;
+      let failure = "";
+      try {
+        if (!this.audioChunks || this.audioChunks.length === 0) {
+          if (!this.isRecording) this.liveStreamingTurn.style.display = "none";
+          return;
+        }
         const mime = (this.mediaRecorder && this.mediaRecorder.mimeType) || "audio/webm";
         const audioBlob = new Blob(this.audioChunks, { type: mime });
         this.audioChunks = [];
-
         if (audioBlob.size < 400) {
           // Empty or tap-only audio (< 0.1s)
-          this.liveStreamingTurn.style.display = "none";
+          if (!this.isRecording) this.liveStreamingTurn.style.display = "none";
           return;
         }
-
         const formData = new FormData();
         const ext = mime.includes("ogg") ? "ogg" : "webm";
         formData.append("file", audioBlob, `speech.${ext}`);
         formData.append("tone", this.activeTone);
         formData.append("apply_dictionary", "true");
-
-        const res = await fetch("/api/transcribe", {
-          method: "POST",
-          body: formData,
-        });
-
+        const res = await fetch("/api/transcribe", { method: "POST", body: formData });
         if (!res.ok) {
           console.error("Transcribe request failed:", res.status);
-          this.liveStreamMeta.innerText = "Transcription failed";
-          return;
-        }
-
-        const data = await res.json();
-        if (data.success && data.transcript && data.transcript.trim()) {
-          let text = data.transcript.trim();
-
-          // Expand custom voice snippets/macros if cue is present
-          if (this.snippetsData) {
-            for (const [cue, template] of Object.entries(this.snippetsData)) {
-              const cueClean = cue.toLowerCase().trim();
-              if (text.toLowerCase().includes(cueClean)) {
-                text = text.replace(new RegExp(cueClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), template);
-              }
-            }
-          }
-
-          // Route to active view context
-          if (this.isNotetakerRecording && this.activeNote) {
-            this.activeNote.transcript = (this.activeNote.transcript ? this.activeNote.transcript + " " : "") + text;
-            if (this.noteTranscriptBody) this.noteTranscriptBody.innerText = this.activeNote.transcript;
-            await this.synthesizeNoteFromTranscript(this.activeNote.transcript);
-          } else if (this.scratchpadRecording && this.scratchpadTextarea) {
-            const cur = this.scratchpadTextarea.value;
-            this.scratchpadTextarea.value = cur ? cur + (cur.endsWith("\n") ? "" : " ") + text : text;
-            this.handleScratchpadInput();
-          } else if (this.activeView === "transforms" && this.transformSourceInput) {
-            const cur = this.transformSourceInput.value;
-            this.transformSourceInput.value = cur ? cur + " " + text : text;
-            const words = (this.transformSourceInput.value.trim().match(/\S+/g) || []).length;
-            if (this.transformSourceWords) this.transformSourceWords.innerText = `${words} words`;
-          } else {
-            this.commitTranscriptTurn(
-              text,
-              data.replacements || [],
-              data.engine || "Windows Local (base.en)",
-              data.latency_ms
-            );
-            if (this.swarmArmed) {
-              this.dispatchToSwarm(text);
-            }
-          }
+          failure = "Transcription failed";
         } else {
-          this.liveStreamMeta.innerText = "No speech detected in audio";
+          data = await res.json();
         }
       } catch (err) {
         console.error("Transcription error:", err);
-      } finally {
-        this.liveStreamingTurn.style.display = "none";
+        failure = "Transcription failed";
       }
+      await this.deliverFinalTranscript(data || {}, target, failure);
     };
-
-    if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
-      this.mediaRecorder.onstop = () => {
-        finalizeAndTranscribe();
-      };
+    const rec = this.mediaRecorder;
+    if (rec && rec.state !== "inactive") {
+      rec.onstop = () => { run(); };
       try {
-        this.mediaRecorder.stop();
+        rec.stop();
       } catch (e) {
-        finalizeAndTranscribe();
+        run();
       }
     } else {
-      finalizeAndTranscribe();
+      run();
+    }
+  }
+
+  // Route one final transcript exactly once (live FINAL_TRANSCRIPT or blob upload).
+  async deliverFinalTranscript(data, target, errorText) {
+    let delivered = false;
+    try {
+      if (data && data.success && data.transcript && data.transcript.trim()) {
+        let text = data.transcript.trim();
+
+        // Expand custom voice snippets/macros if cue is present
+        if (this.snippetsData) {
+          for (const [cue, template] of Object.entries(this.snippetsData)) {
+            const cueClean = cue.toLowerCase().trim();
+            if (text.toLowerCase().includes(cueClean)) {
+              text = text.replace(new RegExp(cueClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), template);
+            }
+          }
+        }
+
+        delivered = true;
+        if (target === "notetaker" && this.activeNote) {
+          this.activeNote.transcript = (this.activeNote.transcript ? this.activeNote.transcript + " " : "") + text;
+          if (this.noteTranscriptBody) this.noteTranscriptBody.innerText = this.activeNote.transcript;
+          await this.synthesizeNoteFromTranscript(this.activeNote.transcript);
+        } else if (target === "scratchpad" && this.scratchpadTextarea) {
+          const cur = this.scratchpadTextarea.value;
+          this.scratchpadTextarea.value = cur ? cur + (cur.endsWith("\n") ? "" : " ") + text : text;
+          this.handleScratchpadInput();
+        } else if (target === "transforms" && this.transformSourceInput) {
+          const cur = this.transformSourceInput.value;
+          this.transformSourceInput.value = cur ? cur + " " + text : text;
+          const words = (this.transformSourceInput.value.trim().match(/\S+/g) || []).length;
+          if (this.transformSourceWords) this.transformSourceWords.innerText = `${words} words`;
+        } else {
+          const latency = data.latency_ms || (data.timings && data.timings.total_ms) || null;
+          this.commitTranscriptTurn(
+            text,
+            data.replacements || [],
+            data.engine || "Windows Local (base.en)",
+            latency
+          );
+          if (this.swarmArmed) {
+            this.dispatchToSwarm(text);
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Transcript routing error:", err);
+    }
+    if (this.isRecording) return; // a new take already owns the live turn
+    if (delivered) {
+      this.liveStreamingTurn.style.display = "none";
+      return;
+    }
+    const notice = errorText || (data && data.error) || "";
+    if (notice) {
+      // Keep the turn visible with a short reason; the next take replaces it.
+      this.liveTranscriptText.textContent = notice;
+      this.liveStreamMeta.textContent = "Not transcribed";
+    } else {
+      this.liveStreamingTurn.style.display = "none";
     }
   }
 
@@ -815,6 +1086,7 @@ class EchoScribeApp {
       </div>
     `;
     this.conversationThread.appendChild(turn);
+    this.makeTurnEditable(turn, text);
     turn.scrollIntoView({ behavior: "smooth" });
 
     // Update stats if element exists
@@ -822,6 +1094,52 @@ class EchoScribeApp {
       const current = parseInt(this.statWordCount.innerText.replace(/,/g, "")) || 10050;
       this.statWordCount.innerText = (current + wordCount).toLocaleString() + " words";
     }
+  }
+
+  // Double-click a dictation turn to correct it. The before/after text is sent
+  // to /api/dictionary/auto-add so the learning engine can observe the edit.
+  // (Limitation: push-to-talk insertions into other apps cannot be observed
+  // this way — only edits made inside this HUD feed learning.)
+  makeTurnEditable(turn, originalText) {
+    const p = turn.querySelector(".turn-body p");
+    if (!p) return;
+    p.dataset.original = originalText;
+    p.title = "Double-click to correct";
+    p.addEventListener("dblclick", () => {
+      if (p.getAttribute("contenteditable") === "true") return;
+      p.setAttribute("contenteditable", "true");
+      p.classList.add("turn-editing");
+      p.focus();
+    });
+    const commit = async () => {
+      if (p.getAttribute("contenteditable") !== "true") return;
+      p.setAttribute("contenteditable", "false");
+      p.classList.remove("turn-editing");
+      const before = p.dataset.original || "";
+      const after = p.innerText.trim();
+      if (!after || after === before) return;
+      p.dataset.original = after;
+      try {
+        await fetch("/api/dictionary/auto-add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ original_inserted: before, current_field_text: after }),
+        });
+      } catch (e) {
+        console.warn("auto-add from HUD edit failed:", e);
+      }
+    };
+    p.addEventListener("blur", commit);
+    p.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        p.blur();
+      } else if (ev.key === "Escape") {
+        p.innerText = p.dataset.original || "";
+        p.setAttribute("contenteditable", "false");
+        p.classList.remove("turn-editing");
+      }
+    });
   }
 
   copyLatestTranscript() {
@@ -2630,6 +2948,168 @@ class EchoScribeApp {
   async loadDictionaryView() {
     await this.fetchDictionaryData();
     this.renderDictionaryViewTable();
+    this.loadLearningSection();
+  }
+
+  // --- PHASE B: ADAPTIVE LEARNING REVIEW ---
+
+  async loadLearningSection() {
+    try {
+      const [rulesRes, candRes, metricsRes] = await Promise.all([
+        fetch("/api/learning/rules"),
+        fetch("/api/learning/candidates"),
+        fetch("/api/learning/metrics?days=30"),
+      ]);
+      const rules = rulesRes.ok ? await rulesRes.json() : { rules: [] };
+      const cands = candRes.ok ? await candRes.json() : { candidates: [], min_observations: 2 };
+      const metrics = metricsRes.ok ? await metricsRes.json() : null;
+      this.renderLearnedRules(rules.rules || []);
+      this.renderLearningCandidates(cands.candidates || [], cands.min_observations || 2);
+      this.renderLearningMetrics(metrics);
+    } catch (e) {
+      console.warn("Failed to load learning section:", e);
+    }
+  }
+
+  renderLearningMetrics(metrics) {
+    const strip = document.getElementById("learningMetricsStrip");
+    if (!strip) return;
+    if (!metrics || !metrics.totals) {
+      strip.innerHTML = `<div class="learning-metric"><span class="lm-value">—</span><span class="lm-label">No data yet</span></div>`;
+      return;
+    }
+    const t = metrics.totals;
+    const cell = (value, label, tone = "") =>
+      `<div class="learning-metric ${tone}"><span class="lm-value">${this.escapeHtml(String(value))}</span><span class="lm-label">${this.escapeHtml(label)}</span></div>`;
+    strip.innerHTML =
+      cell(t.corrections_per_100 ?? 0, "corrections / 100 words") +
+      cell(t.candidates_promoted ?? 0, "rules learned") +
+      cell(t.regressions ?? 0, "regressions", (t.regressions || 0) > 0 ? "warn" : "") +
+      cell(t.learned_rule_hits ?? 0, "learned-rule hits");
+  }
+
+  renderLearnedRules(rules) {
+    const list = document.getElementById("learnedRulesList");
+    const count = document.getElementById("learnedRulesCount");
+    if (!list) return;
+    if (count) count.innerText = String(rules.length);
+    if (rules.length === 0) {
+      list.innerHTML = `<div class="learning-empty">No learned rules yet. Edits you make to dictation are observed and promoted after repeated, consistent corrections.</div>`;
+      return;
+    }
+    list.innerHTML = rules
+      .map((r) => {
+        const wrong = this.escapeHtml(r.wrong || "");
+        const right = this.escapeHtml(r.right || "");
+        const via = this.escapeHtml(r.added_via || "learned");
+        const ev = Number(r.evidence || 0);
+        return `
+        <div class="learning-row" data-wrong="${wrong}">
+          <div class="learning-pair">
+            <span class="lr-wrong">${wrong}</span>
+            <svg class="lr-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            <span class="lr-right">${right}</span>
+          </div>
+          <div class="learning-meta">
+            <span class="lr-badge">${via}</span>
+            <span class="lr-evidence" title="independent observations">${ev} seen</span>
+            <button class="mini-btn danger lr-remove" data-wrong="${wrong}" title="Remove this learned rule">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </div>
+        </div>`;
+      })
+      .join("");
+    list.querySelectorAll(".lr-remove").forEach((btn) => {
+      btn.addEventListener("click", () => this.confirmInline(btn, "Remove?", async () => {
+        const wrong = btn.getAttribute("data-wrong");
+        await fetch(`/api/learning/rules/${encodeURIComponent(wrong)}`, { method: "DELETE" });
+        this.loadLearningSection();
+      }));
+    });
+  }
+
+  renderLearningCandidates(candidates, minObs) {
+    const list = document.getElementById("learningCandidatesList");
+    const count = document.getElementById("learningCandidatesCount");
+    if (!list) return;
+    if (count) count.innerText = String(candidates.length);
+    if (candidates.length === 0) {
+      list.innerHTML = `<div class="learning-empty">No pending candidates. A correction is promoted after ${this.escapeHtml(String(minObs))} consistent observations in different contexts.</div>`;
+      return;
+    }
+    list.innerHTML = candidates
+      .map((c) => {
+        const wrong = this.escapeHtml(c.wrong || "");
+        const right = this.escapeHtml(c.right || "");
+        const obs = Number(c.observations || 0);
+        const conflict = !!c.conflict;
+        return `
+        <div class="learning-row ${conflict ? "conflict" : ""}" data-wrong="${wrong}" data-right="${right}">
+          <div class="learning-pair">
+            <span class="lr-wrong">${wrong}</span>
+            <svg class="lr-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            <span class="lr-right">${right}</span>
+          </div>
+          <div class="learning-meta">
+            <span class="lr-progress" title="observations">${obs}/${this.escapeHtml(String(minObs))}</span>
+            ${conflict ? `<span class="lr-badge warn" title="Conflicting corrections seen">conflict</span>` : ""}
+            <button class="mini-btn lr-accept" data-wrong="${wrong}" data-right="${right}" title="Accept now">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            </button>
+            <button class="mini-btn danger lr-dismiss" data-wrong="${wrong}" data-right="${right}" title="Dismiss">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </div>
+        </div>`;
+      })
+      .join("");
+    list.querySelectorAll(".lr-accept").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await fetch("/api/learning/candidates/accept", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wrong: btn.getAttribute("data-wrong"), right: btn.getAttribute("data-right") }),
+        });
+        this.loadLearningSection();
+      });
+    });
+    list.querySelectorAll(".lr-dismiss").forEach((btn) => {
+      btn.addEventListener("click", () => this.confirmInline(btn, "Dismiss?", async () => {
+        await fetch("/api/learning/candidates/dismiss", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wrong: btn.getAttribute("data-wrong"), right: btn.getAttribute("data-right") }),
+        });
+        this.loadLearningSection();
+      }));
+    });
+  }
+
+  // Kelvra-styled inline confirm (no native confirm/alert). Swaps the button
+  // for a short confirm/cancel pair; auto-reverts after a few seconds.
+  confirmInline(btn, label, onConfirm) {
+    const row = btn.closest(".learning-row");
+    if (!row || row.querySelector(".inline-confirm")) return;
+    const holder = document.createElement("span");
+    holder.className = "inline-confirm";
+    holder.innerHTML = `<span class="ic-label">${this.escapeHtml(label)}</span><button class="mini-btn danger ic-yes">Yes</button><button class="mini-btn ic-no">No</button>`;
+    btn.style.display = "none";
+    btn.parentElement.appendChild(holder);
+    const cleanup = () => {
+      holder.remove();
+      btn.style.display = "";
+    };
+    const timer = setTimeout(cleanup, 5000);
+    holder.querySelector(".ic-yes").addEventListener("click", async () => {
+      clearTimeout(timer);
+      cleanup();
+      await onConfirm();
+    });
+    holder.querySelector(".ic-no").addEventListener("click", () => {
+      clearTimeout(timer);
+      cleanup();
+    });
   }
 
   renderDictionaryViewTable(filterText = "", category = "all") {

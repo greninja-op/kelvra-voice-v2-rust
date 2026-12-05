@@ -74,6 +74,8 @@ pub struct AppState {
     pub native_microphone: bool,
     pub http: reqwest::Client,
     pub(crate) idem_locks: Mutex<HashMap<String, watch::Receiver<bool>>>,
+    /// Live per-session engine streams (chunk route and native capture).
+    pub streams: crate::routes_stream::StreamSessions,
 }
 
 /// `SpeakerStore` over the SQLite `speaker_profiles` table.
@@ -107,6 +109,50 @@ impl SpeakerStore for DbSpeakerStore {
 
     fn purge_speakers(&self) -> anyhow::Result<usize> {
         Ok(self.0.purge_speakers().max(0) as usize)
+    }
+}
+
+/// Whisper `prompt` biasing hint built from the local dictionary: the most-used
+/// and most-recent replacement terms, scope-aware. No transcripts leave; only
+/// vocabulary terms the user already stored. Reads the SQLite dictionary table
+/// directly (never locks the `CorrectionDictionary` mutex from an engine call).
+pub struct DictionaryHintProvider {
+    pub db: Arc<EchoScribeDb>,
+}
+
+impl voice_engines::VocabularyHint for DictionaryHintProvider {
+    fn hint(&self, language: Option<&str>) -> Option<String> {
+        let scope = voice_store::normalize_language_scope(language);
+        let data = self.db.get_all_dictionary();
+        // Entries in the default scope plus the requested language scope.
+        let mut entries: Vec<_> = data
+            .entries
+            .into_iter()
+            .filter(|e| e.language == voice_store::DEFAULT_LANGUAGE_SCOPE || e.language == scope)
+            .collect();
+        // Most-used first, then most-recently used, then alphabetical.
+        entries.sort_by(|a, b| {
+            b.usage_count
+                .cmp(&a.usage_count)
+                .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+                .then_with(|| a.replacement.cmp(&b.replacement))
+        });
+        let mut seen = std::collections::HashSet::new();
+        let mut terms = Vec::new();
+        for e in entries {
+            let term = e.replacement.trim().to_string();
+            if term.is_empty() || !seen.insert(term.clone()) {
+                continue;
+            }
+            terms.push(term);
+            if terms.len() >= 64 {
+                break;
+            }
+        }
+        if terms.is_empty() {
+            return None;
+        }
+        voice_engines::clamp_hint(Some(terms.join(", ")))
     }
 }
 
@@ -148,6 +194,17 @@ pub fn build_state_with(cfg: Config, opts: StateOptions) -> anyhow::Result<Arc<A
     );
     let db = Arc::new(db);
 
+    // Retention sweep once at startup. retention_days <= 0 means keep forever
+    // (both calls then no-op). Nothing auto-deletes again until the next boot.
+    {
+        let turns = db.purge_expired(None);
+        let corr = db.purge_expired_corrections(None);
+        let purged_turns = turns.get("purged").and_then(|v| v.as_i64()).unwrap_or(0);
+        if purged_turns > 0 || corr > 0 {
+            tracing::info!("Startup retention sweep: {purged_turns} turns, {corr} correction events purged.");
+        }
+    }
+
     let dictionary =
         CorrectionDictionary::new(db.clone(), &paths.dictionary_file, &paths.snippets_file, &paths.suggestions_file);
     let packs = DictationPackManager::new(&paths.packs_dir, paths.data_dir.join("dictation_packs.json"));
@@ -157,6 +214,14 @@ pub fn build_state_with(cfg: Config, opts: StateOptions) -> anyhow::Result<Arc<A
         parts.windows_local = Arc::new(WindowsLocalEngine::with_backend(backend));
     }
     let registry = Arc::new(EngineRegistry::from_parts(parts, "auto"));
+    // Wire the vocabulary-hint provider into the cloud engines (Groq + OpenAI
+    // cloud). It biases Whisper toward the user's stored domain terms; it is
+    // only consulted when a cloud engine actually runs (blocked under local-only).
+    {
+        let hint: Arc<dyn voice_engines::VocabularyHint> = Arc::new(DictionaryHintProvider { db: db.clone() });
+        registry.parts.groq_whisper.set_vocabulary_hint(hint.clone());
+        registry.parts.model_api.set_vocabulary_hint(hint);
+    }
     let transcriber = Arc::new(TranscriberEngine::new(&cfg, registry.clone()));
 
     let capture = AudioCapture::from_config(&cfg);
@@ -203,6 +268,7 @@ pub fn build_state_with(cfg: Config, opts: StateOptions) -> anyhow::Result<Arc<A
         native_microphone: opts.native_microphone,
         http: reqwest::Client::new(),
         idem_locks: Mutex::new(HashMap::new()),
+        streams: Default::default(),
     }))
 }
 
@@ -236,6 +302,38 @@ impl AppState {
 
     pub fn last_finalized(&self) -> String {
         self.history.lock().last_finalized.clone()
+    }
+
+    /// Redact the in-memory history buffer and the `history.json` copy for one
+    /// session id (the SQLite copy is redacted separately by `redact_session`).
+    pub fn redact_history(&self, session_id: &str) {
+        let snapshot: Vec<Value> = {
+            let mut h = self.history.lock();
+            for entry in h.log.iter_mut() {
+                let is_match = entry.get("id").and_then(Value::as_str) == Some(session_id)
+                    || entry.get("session_id").and_then(Value::as_str) == Some(session_id);
+                if !is_match {
+                    continue;
+                }
+                if let Value::Object(m) = entry {
+                    for key in ["transcript", "raw_transcript"] {
+                        if let Some(Value::String(s)) = m.get(key) {
+                            let red = voice_store::redact_text(s);
+                            m.insert(key.into(), Value::String(red));
+                        }
+                    }
+                    m.insert("redacted".into(), Value::Bool(true));
+                }
+            }
+            if h.last_finalized.is_empty() {
+                // nothing
+            }
+            h.log.iter().take(20).cloned().collect()
+        };
+        let path = &self.config.paths.history_file;
+        if let Ok(text) = serde_json::to_string_pretty(&snapshot) {
+            let _ = std::fs::write(path, text);
+        }
     }
 
     pub fn history_snapshot(&self) -> Vec<Value> {

@@ -1,76 +1,200 @@
 //! P1-7 / ST-1..5 transcript partials stream (`/api/transcribe/chunk|finalize|
 //! partials|metrics|final|submit|stream`) and the `/ws/transcribe` WebSocket.
+//!
+//! Every stream (one hub session on the chunk route, one utterance on a
+//! socket, one native capture) owns a private engine [`StreamSession`], so
+//! concurrent streams never share engine state. Engines without a private
+//! session type are leased: a second concurrent stream on them is refused
+//! with `engine_busy`.
+//!
+//! `/ws/transcribe[?session=]` contract (fields are additive to the original):
+//! - on connect: `STREAM_READY {active_engine, local_only, session, engine_id,
+//!   streaming_type, streaming}`, then `ERROR` if the engine cannot stream
+//!   (`local_only` is reported once per socket).
+//! - binary frame = raw 16 kHz mono PCM16 LE. Every new partial is sent as
+//!   `PARTIAL_TRANSCRIPT {text, confirmed, tentative, seq, session,
+//!   chunk_index, is_final: false, engine}`; `seq` is the hub event seq of
+//!   that session. With no new text, an ack frame (`text: ""`, `ack: true`)
+//!   goes out at most every [`WS_ACK_EVERY`] chunks so senders can track
+//!   `chunk_index`.
+//! - `{"action":"FINISH", tone, apply_dictionary, apply_snippets, language,
+//!   speaker_id, identify_speaker}`: final raw text from the session, the
+//!   correction stage, history, hub final, then `FINAL_TRANSCRIPT {payload,
+//!   session, seq}` with `payload.session` and `payload.next_session`; the
+//!   socket continues on `next_session`.
+//! - `{"action":"CANCEL"}`: discards the utterance (no history), replies
+//!   `CANCELLED {session, next_session}`.
+//! - `ERROR {error, detail}` for engine/decode problems and malformed JSON;
+//!   the socket stays open.
+//! - Not implemented: `RESUME`/replay after reconnect. A reconnecting client
+//!   starts a new utterance; already-sent audio of an unfinished utterance
+//!   is lost.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use tokio::sync::Mutex as AsyncMutex;
 use voice_audio::{resolve_speaker, UNIDENTIFIED};
 use voice_config::latency::ms_since;
-use voice_engines::TranscriptionEngine;
+use voice_engines::transcriber::LOCAL_ONLY_BLOCK_MESSAGE;
+use voice_engines::{wav_from_pcm16, PartialItem, StreamOpenError, StreamSession};
 use voice_store::now_epoch;
 use voice_text::{reconcile_events, SseOptions, StreamEvent};
 
 use crate::http::{http_error, ok, Params, QueryMap};
+use crate::routes_transcribe::correct_stage;
 use crate::state::AppState;
 
 pub const MAX_CHUNK_BYTES: usize = 5 * 1024 * 1024;
+/// Ack cadence when a binary frame produced no new text.
+pub const WS_ACK_EVERY: u64 = 10;
+/// How often a socket checks for background (cloud re-decode) partials.
+const WS_TICK: Duration = Duration::from_millis(200);
+/// Chunk-route streams that never finalize are dropped after this.
+const CHUNK_STREAM_TTL: Duration = Duration::from_secs(15 * 60);
 
-/// Bind `sid` to `engine`, ending the previous engine's session on a switch.
-async fn bind_engine(st: &AppState, sid: &str, engine: &Arc<dyn TranscriptionEngine>) {
-    let bound = st.hub.engine_binding(sid);
-    if bound.as_deref() == Some(engine.engine_id()) {
-        return;
-    }
-    if let Some(prev_id) = bound {
-        if let Some(prev) = st.registry.get(&prev_id) {
-            if prev.engine_id() != engine.engine_id() && !st.cloud_blocked(prev.as_ref()) {
-                let _ = prev.end_session(None).await;
-            }
-        }
-    }
-    if !st.cloud_blocked(engine.as_ref()) {
-        if let Err(e) = engine.start_session(None).await {
-            tracing::warn!("partials stream: could not start {}: {e}", engine.engine_id());
-        }
-    }
-    st.hub.set_engine_binding(sid, engine.engine_id());
+/// A stream shared between requests of one hub session.
+pub type SharedStream = Arc<AsyncMutex<Box<dyn StreamSession>>>;
+
+struct ChunkEntry {
+    stream: SharedStream,
+    touched: Instant,
 }
 
-/// `_feed_session_engine`: feed PCM to the active engine and publish its partials.
-async fn feed_session_engine(st: &AppState, sid: &str, pcm: &[u8]) -> Vec<StreamEvent> {
-    let engine = st.transcriber.active_engine();
-    bind_engine(st, sid, &engine).await;
-    if st.cloud_blocked(engine.as_ref()) {
-        // Local-only: cloud engines never receive audio.
-        return Vec::new();
+/// The native capture stream: a task that owns the session while frames
+/// arrive, and hands it back when the frame channel closes.
+pub struct NativeStream {
+    pub sid: String,
+    pub engine: String,
+    pub task: tokio::task::JoinHandle<Box<dyn StreamSession>>,
+}
+
+/// Live engine streams owned by the server (one field on `AppState`).
+#[derive(Default)]
+pub struct StreamSessions {
+    chunk: Mutex<HashMap<String, ChunkEntry>>,
+    native: Mutex<Option<NativeStream>>,
+}
+
+impl StreamSessions {
+    fn chunk_get(&self, sid: &str) -> Option<SharedStream> {
+        let mut m = self.chunk.lock();
+        let e = m.get_mut(sid)?;
+        e.touched = Instant::now();
+        Some(e.stream.clone())
     }
-    if let Err(e) = engine.feed_audio(pcm).await {
-        tracing::warn!("partials stream: feed_audio failed on {}: {e}", engine.engine_id());
-        return Vec::new();
+
+    fn chunk_insert(&self, sid: &str, s: Box<dyn StreamSession>) -> SharedStream {
+        let stream: SharedStream = Arc::new(AsyncMutex::new(s));
+        let mut m = self.chunk.lock();
+        m.retain(|_, e| e.touched.elapsed() < CHUNK_STREAM_TTL);
+        m.insert(sid.to_string(), ChunkEntry { stream: stream.clone(), touched: Instant::now() });
+        stream
     }
-    let display = engine.display_name();
+
+    fn chunk_remove(&self, sid: &str) -> Option<SharedStream> {
+        self.chunk.lock().remove(sid).map(|e| e.stream)
+    }
+
+    /// Number of open chunk-route streams.
+    pub fn chunk_count(&self) -> usize {
+        self.chunk.lock().len()
+    }
+
+    /// Install the native stream, returning the one it replaces.
+    pub fn set_native(&self, ns: NativeStream) -> Option<NativeStream> {
+        self.native.lock().replace(ns)
+    }
+
+    pub fn take_native(&self) -> Option<NativeStream> {
+        self.native.lock().take()
+    }
+
+    pub fn native_session_id(&self) -> Option<String> {
+        self.native.lock().as_ref().map(|n| n.sid.clone())
+    }
+}
+
+/// `(confirmed, tentative)` of a partial; plain text is fully tentative.
+pub(crate) fn split_of(item: &PartialItem) -> (String, String) {
+    match item.confirmed() {
+        Some(c) => (c.to_string(), item.tentative().unwrap_or("").to_string()),
+        None => (String::new(), item.text().to_string()),
+    }
+}
+
+/// Publish partials to the hub (and the mobile relay when `relay`).
+pub(crate) fn publish_items(st: &AppState, sid: &str, display: &str, items: Vec<PartialItem>, relay: bool) -> Vec<StreamEvent> {
     let mut published = Vec::new();
-    for item in engine.drain_partials() {
-        let text = item.text().to_string();
-        if text.trim().is_empty() {
+    for item in items {
+        if item.text().trim().is_empty() {
             continue;
         }
-        let (confirmed, tentative) = match item.confirmed() {
-            Some(c) => (Some(c.to_string()), item.tentative().map(str::to_string)),
-            None => engine.last_split(),
-        };
-        if let Some(ev) = st.hub.publish_partial(sid, &text, &display, confirmed.as_deref(), tentative.as_deref()) {
-            st.relay.spawn_relay(&ev);
+        let (c, t) = split_of(&item);
+        if let Some(ev) = st.hub.publish_partial(sid, item.text(), display, Some(&c), Some(&t)) {
+            if relay {
+                st.relay.spawn_relay(&ev);
+            }
             published.push(ev);
         }
     }
     published
+}
+
+/// The chunk-route stream of `sid`, opened on the active engine. Switching
+/// engines mid-session discards the previous stream (no upload).
+async fn chunk_stream(st: &AppState, sid: &str) -> Option<SharedStream> {
+    let engine = st.transcriber.active_engine();
+    if st.hub.engine_binding(sid).as_deref() != Some(engine.engine_id()) {
+        if let Some(old) = st.streams.chunk_remove(sid) {
+            old.lock().await.cancel().await;
+        }
+        st.hub.set_engine_binding(sid, engine.engine_id());
+        if !st.cloud_blocked(engine.as_ref()) {
+            match st.transcriber.open_stream(Some(engine.clone()), None).await {
+                Ok(s) => {
+                    st.streams.chunk_insert(sid, s);
+                }
+                Err(e) => tracing::warn!("partials stream: could not start {}: {e}", engine.engine_id()),
+            }
+        }
+    }
+    let stream = st.streams.chunk_get(sid)?;
+    let blocked = st.transcriber.local_only() && stream.lock().await.is_cloud();
+    if blocked {
+        // Local-only switched on mid-session: cloud engines get nothing more.
+        if let Some(s) = st.streams.chunk_remove(sid) {
+            s.lock().await.cancel().await;
+        }
+        return None;
+    }
+    Some(stream)
+}
+
+/// `_feed_session_engine`: feed PCM to the session's stream and publish its partials.
+async fn feed_session_engine(st: &AppState, sid: &str, pcm: &[u8]) -> Vec<StreamEvent> {
+    let Some(stream) = chunk_stream(st, sid).await else {
+        return Vec::new();
+    };
+    let mut s = stream.lock().await;
+    if let Err(e) = s.feed(pcm).await {
+        tracing::warn!("partials stream: feed failed on {}: {e}", s.engine_id());
+        return Vec::new();
+    }
+    if let Some(e) = s.take_error() {
+        tracing::warn!("partials stream: decode failed on {}: {e}", s.engine_id());
+    }
+    let display = s.display_name();
+    let items = s.drain_partials();
+    publish_items(st, sid, &display, items, true)
 }
 
 /// `POST /api/transcribe/chunk?session=` (raw 16-bit mono PCM body).
@@ -136,31 +260,28 @@ pub async fn finalize(State(st): State<Arc<AppState>>, Query(q): Query<QueryMap>
         }));
     }
     let t_total = Instant::now();
-    let engine = st
-        .hub
-        .engine_binding(&sid)
-        .and_then(|id| st.registry.get(&id))
-        .unwrap_or_else(|| st.transcriber.active_engine());
     let t0 = Instant::now();
-    let raw_final = if st.cloud_blocked(engine.as_ref()) {
-        String::new()
-    } else {
-        match engine.end_session(None).await {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!("partials stream: end_session failed on {}: {e}", engine.engine_id());
-                String::new()
+    let (raw_final, display) = match st.streams.chunk_remove(&sid) {
+        Some(stream) => {
+            let mut s = stream.lock().await;
+            let display = s.display_name();
+            if st.transcriber.local_only() && s.is_cloud() {
+                s.cancel().await;
+                (String::new(), display)
+            } else {
+                match s.finish(None).await {
+                    Ok(t) => (t, display),
+                    Err(e) => {
+                        tracing::warn!("partials stream: finish failed on {}: {e}", s.engine_id());
+                        (String::new(), display)
+                    }
+                }
             }
         }
+        None => (String::new(), st.transcriber.active_engine().display_name()),
     };
     st.hub.clear_engine_binding(&sid);
     let transcribe_ms = ms_since(t0);
-    let display = engine.display_name();
-    for item in engine.drain_partials() {
-        if !item.text().trim().is_empty() {
-            st.hub.publish_partial(&sid, item.text(), &display, None, None);
-        }
-    }
     let final_event = st.hub.publish_final(&sid, &raw_final, &display);
     st.relay.spawn_relay(&final_event);
     let mut timings = Map::new();
@@ -263,7 +384,7 @@ pub async fn stream(State(st): State<Arc<AppState>>, Query(q): Query<QueryMap>) 
 
 /// `WS /ws/transcribe[?session=]`.
 pub async fn ws_transcribe(State(st): State<Arc<AppState>>, Query(q): Query<QueryMap>, ws: WebSocketUpgrade) -> Response {
-    let session = q.get("session").cloned().filter(|s| !s.is_empty());
+    let session = q.get("session").cloned().filter(|s| !s.trim().is_empty());
     ws.on_upgrade(move |socket| ws_session(st, socket, session))
 }
 
@@ -283,65 +404,200 @@ async fn send_json(socket: &mut WebSocket, v: Value) -> bool {
     socket.send(Message::Text(v.to_string())).await.is_ok()
 }
 
-async fn ws_session(st: Arc<AppState>, mut socket: WebSocket, session: Option<String>) {
-    let mut cumulative: Vec<u8> = Vec::new();
-    let mut chunk_index: u64 = 0;
-    let stream_sid = session.map(|s| st.hub.get_or_create(&s));
-    if let Some(sid) = &stream_sid {
-        if st.hub.engine_binding(sid).is_none() {
-            let active = st.transcriber.active_engine();
-            if !st.cloud_blocked(active.as_ref()) {
-                let _ = active.start_session(None).await;
+async fn send_error(socket: &mut WebSocket, code: &str, detail: &str) -> bool {
+    send_json(socket, json!({"type": "ERROR", "error": code, "detail": detail})).await
+}
+
+/// One utterance on a socket.
+struct WsUtterance {
+    sid: String,
+    session: Option<Box<dyn StreamSession>>,
+    open_error: Option<StreamOpenError>,
+    display: String,
+    engine_id: &'static str,
+    streaming_type: &'static str,
+    cumulative: Vec<u8>,
+    chunk_index: u64,
+    last_seq: i64,
+    last_sent_chunk: u64,
+    decode_error_sent: bool,
+}
+
+async fn open_utterance(st: &AppState, sid: String) -> WsUtterance {
+    let active = st.transcriber.active_engine();
+    let (session, open_error) = match st.transcriber.open_stream(Some(active.clone()), None).await {
+        Ok(s) => (Some(s), None),
+        Err(e) => (None, Some(e)),
+    };
+    let (display, engine_id, streaming_type) = match &session {
+        Some(s) => (s.display_name(), s.engine_id(), s.streaming_type()),
+        None => (active.display_name(), active.engine_id(), active.streaming_type()),
+    };
+    WsUtterance {
+        sid,
+        session,
+        open_error,
+        display,
+        engine_id,
+        streaming_type,
+        cumulative: Vec::new(),
+        chunk_index: 0,
+        last_seq: 0,
+        last_sent_chunk: 0,
+        decode_error_sent: false,
+    }
+}
+
+/// Send the open error of `utt`, each error code at most once per socket.
+async fn report_open_error(
+    socket: &mut WebSocket,
+    err: Option<StreamOpenError>,
+    reported: &mut HashSet<&'static str>,
+) -> bool {
+    match err {
+        Some(e) if reported.insert(e.code()) => send_error(socket, e.code(), e.message()).await,
+        _ => true,
+    }
+}
+
+/// Send every new partial of the utterance. `None` when the socket is gone.
+async fn ws_flush(st: &AppState, socket: &mut WebSocket, utt: &mut WsUtterance) -> Option<usize> {
+    let Some(s) = utt.session.as_mut() else { return Some(0) };
+    let items = s.drain_partials();
+    let err = s.take_error();
+    if let Some(e) = err {
+        if !utt.decode_error_sent {
+            utt.decode_error_sent = true;
+            if !send_error(socket, "decode_failed", &e).await {
+                return None;
             }
-            st.hub.set_engine_binding(sid, active.engine_id());
         }
     }
+    let mut sent = 0;
+    for item in items {
+        if item.text().trim().is_empty() {
+            continue;
+        }
+        let (confirmed, tentative) = split_of(&item);
+        let Some(ev) = st.hub.publish_partial(&utt.sid, item.text(), &utt.display, Some(&confirmed), Some(&tentative))
+        else {
+            continue;
+        };
+        utt.last_seq = ev.seq;
+        utt.last_sent_chunk = utt.chunk_index;
+        let frame = json!({
+            "type": "PARTIAL_TRANSCRIPT",
+            "text": ev.text,
+            "confirmed": ev.confirmed,
+            "tentative": ev.tentative,
+            "seq": ev.seq,
+            "session": utt.sid,
+            "chunk_index": utt.chunk_index,
+            "is_final": false,
+            "engine": utt.display,
+        });
+        if !send_json(socket, frame).await {
+            return None;
+        }
+        sent += 1;
+    }
+    Some(sent)
+}
+
+enum WsEvent {
+    Msg(Option<Result<Message, axum::Error>>),
+    Tick,
+}
+
+async fn ws_session(st: Arc<AppState>, mut socket: WebSocket, session: Option<String>) {
+    let mut sid = st.hub.get_or_create(session.as_deref().unwrap_or(""));
+    if st.hub.is_closed(&sid) {
+        // A finalized hub session cannot take new partials: start a fresh one.
+        sid = st.hub.get_or_create("");
+    }
+    let mut reported: HashSet<&'static str> = HashSet::new();
+    let mut utt = open_utterance(&st, sid).await;
     let ready = json!({
         "type": "STREAM_READY",
         "active_engine": st.transcriber.active_engine_name(),
         "local_only": st.transcriber.local_only(),
+        "session": utt.sid,
+        "engine_id": utt.engine_id,
+        "streaming_type": utt.streaming_type,
+        "streaming": utt.session.is_some(),
     });
-    if !send_json(&mut socket, ready).await {
+    if !send_json(&mut socket, ready).await || !report_open_error(&mut socket, utt.open_error.clone(), &mut reported).await {
         return;
     }
-    while let Some(msg) = socket.recv().await {
-        let msg = match msg {
-            Ok(m) => m,
-            Err(e) => {
+    let mut tick = tokio::time::interval(WS_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        let ev = tokio::select! {
+            m = socket.recv() => WsEvent::Msg(m),
+            _ = tick.tick() => WsEvent::Tick,
+        };
+        let msg = match ev {
+            WsEvent::Tick => {
+                if ws_flush(&st, &mut socket, &mut utt).await.is_none() {
+                    break;
+                }
+                continue;
+            }
+            WsEvent::Msg(None) => break,
+            WsEvent::Msg(Some(Err(e))) => {
                 tracing::info!("Streaming client disconnected from /ws/transcribe: {e}");
                 break;
             }
+            WsEvent::Msg(Some(Ok(m))) => m,
         };
         match msg {
             Message::Binary(bytes) if !bytes.is_empty() => {
-                cumulative.extend_from_slice(&bytes);
-                chunk_index += 1;
-                let active = st.transcriber.active_engine();
-                let res = if st.cloud_blocked(active.as_ref()) {
-                    json!({"is_final": false, "partial": "", "chunk_index": chunk_index})
-                } else {
-                    st.transcriber.transcribe_chunk_stream(&bytes, &cumulative, chunk_index).await
-                };
-                let partial = res.get("partial").and_then(Value::as_str).unwrap_or("").to_string();
-                let out = json!({
-                    "type": "PARTIAL_TRANSCRIPT",
-                    "text": partial,
-                    "chunk_index": chunk_index,
-                    "is_final": res.get("is_final").and_then(Value::as_bool).unwrap_or(false),
-                });
-                if !send_json(&mut socket, out).await {
-                    break;
-                }
-                if let Some(sid) = &stream_sid {
-                    let active = st.transcriber.active_engine();
-                    if st.hub.engine_binding(sid).as_deref() != Some(active.engine_id()) {
-                        if !st.cloud_blocked(active.as_ref()) {
-                            let _ = active.start_session(None).await;
-                        }
-                        st.hub.set_engine_binding(sid, active.engine_id());
+                if bytes.len() > MAX_CHUNK_BYTES {
+                    if !send_error(&mut socket, "chunk_too_large", "Audio frame larger than 5 MB was dropped.").await {
+                        break;
                     }
-                    if !partial.is_empty() {
-                        st.hub.publish_partial(sid, &partial, &active.display_name(), None, None);
+                    continue;
+                }
+                utt.cumulative.extend_from_slice(&bytes);
+                utt.chunk_index += 1;
+                // Local-only switched on mid-utterance: a cloud stream gets nothing more.
+                let blocked = utt.session.as_ref().map(|s| s.is_cloud()).unwrap_or(false) && st.transcriber.local_only();
+                if blocked {
+                    if let Some(mut s) = utt.session.take() {
+                        s.cancel().await;
+                    }
+                    utt.open_error = Some(StreamOpenError::LocalOnly(LOCAL_ONLY_BLOCK_MESSAGE.to_string()));
+                    if !report_open_error(&mut socket, utt.open_error.clone(), &mut reported).await {
+                        break;
+                    }
+                }
+                if let Some(s) = utt.session.as_mut() {
+                    if let Err(e) = s.feed(&bytes).await {
+                        tracing::warn!("ws stream: feed failed on {}: {e}", s.engine_id());
+                        if !utt.decode_error_sent {
+                            utt.decode_error_sent = true;
+                            if !send_error(&mut socket, "decode_failed", &e.to_string()).await {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let Some(sent) = ws_flush(&st, &mut socket, &mut utt).await else { break };
+                if sent == 0 && utt.chunk_index - utt.last_sent_chunk >= WS_ACK_EVERY {
+                    utt.last_sent_chunk = utt.chunk_index;
+                    let ack = json!({
+                        "type": "PARTIAL_TRANSCRIPT",
+                        "text": "",
+                        "confirmed": "",
+                        "tentative": "",
+                        "seq": utt.last_seq,
+                        "session": utt.sid,
+                        "chunk_index": utt.chunk_index,
+                        "is_final": false,
+                        "ack": true,
+                    });
+                    if !send_json(&mut socket, ack).await {
+                        break;
                     }
                 }
             }
@@ -349,25 +605,59 @@ async fn ws_session(st: Arc<AppState>, mut socket: WebSocket, session: Option<St
                 let data: Value = match serde_json::from_str(&text) {
                     Ok(v) => v,
                     Err(e) => {
-                        tracing::error!("WebSocket transcription error: {e}");
-                        break;
+                        if !send_error(&mut socket, "bad_json", &format!("Malformed JSON text frame: {e}")).await {
+                            break;
+                        }
+                        continue;
                     }
                 };
-                if data.get("action").and_then(Value::as_str) != Some("FINISH") {
-                    continue;
+                match data.get("action").and_then(Value::as_str) {
+                    Some("FINISH") => {
+                        let next_sid = st.hub.get_or_create("");
+                        let (payload, err) = ws_finish(&st, &data, &mut utt, &next_sid).await;
+                        if let Some((code, detail)) = err {
+                            if !send_error(&mut socket, code, &detail).await {
+                                break;
+                            }
+                        }
+                        let final_text = payload["transcript"].as_str().unwrap_or("").to_string();
+                        let engine = payload["engine"].as_str().unwrap_or("unknown").to_string();
+                        st.hub.clear_engine_binding(&utt.sid);
+                        let final_ev = st.hub.publish_final(&utt.sid, &final_text, &engine);
+                        let frame = json!({
+                            "type": "FINAL_TRANSCRIPT",
+                            "payload": payload,
+                            "session": utt.sid,
+                            "seq": final_ev.seq,
+                        });
+                        if !send_json(&mut socket, frame).await {
+                            break;
+                        }
+                        utt = open_utterance(&st, next_sid).await;
+                        if !report_open_error(&mut socket, utt.open_error.clone(), &mut reported).await {
+                            break;
+                        }
+                    }
+                    Some("CANCEL") => {
+                        if let Some(mut s) = utt.session.take() {
+                            s.cancel().await;
+                        }
+                        // Close the hub session (SSE watchers) with an empty final; no history.
+                        st.hub.clear_engine_binding(&utt.sid);
+                        st.hub.publish_final(&utt.sid, "", &utt.display);
+                        let next_sid = st.hub.get_or_create("");
+                        let frame = json!({"type": "CANCELLED", "session": utt.sid, "next_session": next_sid});
+                        if !send_json(&mut socket, frame).await {
+                            break;
+                        }
+                        utt = open_utterance(&st, next_sid).await;
+                        if !report_open_error(&mut socket, utt.open_error.clone(), &mut reported).await {
+                            break;
+                        }
+                    }
+                    // Unknown actions are ignored for forward compatibility.
+                    _ => {}
                 }
-                let payload = ws_finish(&st, &data, &cumulative).await;
-                let final_text = payload["transcript"].as_str().unwrap_or("").to_string();
-                let engine = payload["engine"].as_str().unwrap_or("unknown").to_string();
-                if !send_json(&mut socket, json!({"type": "FINAL_TRANSCRIPT", "payload": payload})).await {
-                    break;
-                }
-                if let Some(sid) = &stream_sid {
-                    st.hub.clear_engine_binding(sid);
-                    st.hub.publish_final(sid, &final_text, &engine);
-                }
-                cumulative.clear();
-                chunk_index = 0;
             }
             Message::Close(_) => {
                 tracing::info!("Streaming client disconnected from /ws/transcribe");
@@ -376,74 +666,102 @@ async fn ws_session(st: Arc<AppState>, mut socket: WebSocket, session: Option<St
             _ => {}
         }
     }
+    // Socket gone mid-utterance: discard, never upload.
+    if let Some(mut s) = utt.session.take() {
+        s.cancel().await;
+    }
 }
 
-async fn ws_finish(st: &AppState, data: &Value, cumulative: &[u8]) -> Value {
+/// FINISH: final raw text, correction stage, history. Returns the payload and
+/// an `(error, detail)` to report, if any.
+async fn ws_finish(
+    st: &AppState,
+    data: &Value,
+    utt: &mut WsUtterance,
+    next_sid: &str,
+) -> (Value, Option<(&'static str, String)>) {
     let tone = data.get("tone").and_then(Value::as_str).unwrap_or("clean").to_string();
     let apply_dict = truthy(data.get("apply_dictionary"), true);
     let apply_snips = truthy(data.get("apply_snippets"), true);
-    let ws_language = data.get("language").and_then(Value::as_str).map(str::to_string);
+    let ws_language = data.get("language").and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string);
     let explicit = data.get("speaker_id").and_then(Value::as_str);
-    let speaker = resolve_speaker(&st.speakers, cumulative, explicit, truthy(data.get("identify_speaker"), true));
+    let speaker = resolve_speaker(&st.speakers, &utt.cumulative, explicit, truthy(data.get("identify_speaker"), true));
 
     let t_total = Instant::now();
     let t0 = Instant::now();
-    let audio: &[u8] = if cumulative.is_empty() { b"dummy" } else { cumulative };
-    let stt = st.transcriber.transcribe_audio_bytes(audio, "stream_finish.wav", ws_language.as_deref()).await;
-    let transcribe_ms = ms_since(t0);
-    let raw = stt.get("transcript").and_then(Value::as_str).unwrap_or("").to_string();
-    let lang_for_dict = match stt.get("language_code").and_then(Value::as_str) {
-        Some(l) if !l.is_empty() => Some(l.to_string()),
-        _ => ws_language.clone(),
-    };
-
-    let t1 = Instant::now();
-    let (final_text, reps) = {
-        let last = st.last_finalized();
-        let mut dict = st.dictionary.lock();
-        if let Some(edit) = dict.detect_and_apply_in_place_edit(&raw, &last) {
-            (
-                edit.get("corrected").and_then(Value::as_str).unwrap_or("").to_string(),
-                edit.get("replacements").cloned().unwrap_or_else(|| json!([])),
-            )
-        } else if apply_dict {
-            let scope = speaker.get("scope_speaker").and_then(Value::as_str);
-            let res = dict.apply(&raw, &tone, apply_snips, lang_for_dict.as_deref(), scope);
-            (
-                res.get("corrected").and_then(Value::as_str).unwrap_or("").to_string(),
-                res.get("replacements").cloned().unwrap_or_else(|| json!([])),
-            )
-        } else {
-            (raw.clone(), json!([]))
+    let mut err: Option<(&'static str, String)> = None;
+    let mut detected: Option<String> = None;
+    let mut engine_name = utt.display.clone();
+    let raw = match utt.session.take() {
+        Some(mut s) => match s.finish(ws_language.as_deref()).await {
+            Ok(t) => {
+                detected = s.last_detected_language();
+                t
+            }
+            Err(e) => {
+                tracing::warn!("ws stream: finish failed on {}: {e}", s.engine_id());
+                err = Some(("decode_failed", e.to_string()));
+                String::new()
+            }
+        },
+        None => {
+            // No session result (the stream could not open): one-shot decode of
+            // the cumulative buffer, unless local-only blocks the engine.
+            let active = st.transcriber.active_engine();
+            if utt.cumulative.is_empty() || st.cloud_blocked(active.as_ref()) {
+                String::new()
+            } else {
+                let wav = wav_from_pcm16(&utt.cumulative[..utt.cumulative.len() & !1], 16_000, 1);
+                let stt = st.transcriber.transcribe_audio_bytes(&wav, "stream_finish.wav", ws_language.as_deref()).await;
+                if let Some(e) = stt.get("engine").and_then(Value::as_str) {
+                    engine_name = e.to_string();
+                }
+                if stt.get("success").and_then(Value::as_bool) == Some(true) {
+                    detected = stt.get("language_code").and_then(Value::as_str).map(str::to_string);
+                } else if utt.open_error.is_none() {
+                    err = Some(("decode_failed", stt.get("error").and_then(Value::as_str).unwrap_or("Transcription failed").to_string()));
+                }
+                stt.get("transcript").and_then(Value::as_str).unwrap_or("").to_string()
+            }
         }
     };
+    let transcribe_ms = ms_since(t0);
+    let lang_for_dict = detected.clone().filter(|l| !l.is_empty()).or_else(|| ws_language.clone());
+
+    let t1 = Instant::now();
+    let scope = speaker.get("scope_speaker").and_then(Value::as_str).map(str::to_string);
+    let corrected =
+        correct_stage(st, &raw, &tone, &tone, apply_dict, apply_snips, lang_for_dict.as_deref(), scope.as_deref());
     let correct_ms = ms_since(t1);
-    let latency = stt.get("latency_ms").cloned().unwrap_or(json!(0));
-    st.flow.add_transcription(&final_text, latency.as_f64().unwrap_or(0.0));
+    st.flow.add_transcription(&corrected.final_text, transcribe_ms);
     let mut timings = Map::new();
     timings.insert("transcribe_ms".into(), json!(transcribe_ms));
     timings.insert("correct_ms".into(), json!(correct_ms));
     timings.insert("total_ms".into(), json!(ms_since(t_total)));
     st.latency.record(&timings);
 
-    let language_code = match stt.get("language_code").and_then(Value::as_str) {
-        Some(l) if !l.is_empty() => json!(l),
-        _ => json!(ws_language),
-    };
-    let payload = json!({
+    let mut payload = json!({
         "success": true,
-        "transcript": final_text,
+        "transcript": corrected.final_text,
         "raw_transcript": raw,
-        "replacements": reps,
-        "tone": tone,
-        "engine": stt.get("engine").cloned().unwrap_or(json!("unknown")),
-        "language_code": language_code,
+        "replacements": corrected.replacements,
+        "tone": corrected.tone,
+        "engine": engine_name,
+        "language_code": lang_for_dict,
         "speaker_id": speaker.get("speaker_id").cloned().unwrap_or(json!(UNIDENTIFIED)),
         "speaker_confidence": speaker.get("speaker_confidence").cloned().unwrap_or(json!(0.0)),
         "speaker_source": speaker.get("speaker_source").cloned().unwrap_or(json!("unidentified")),
         "timings": timings,
         "timestamp": now_epoch(),
+        "session": utt.sid,
+        "next_session": next_sid,
+        "streaming_type": utt.streaming_type,
+        "in_place_edit_applied": corrected.in_place,
     });
+    if let Some((code, detail)) = &err {
+        payload["error"] = json!(detail);
+        payload["error_code"] = json!(code);
+    }
     st.log_history(payload.clone());
-    payload
+    (payload, err)
 }

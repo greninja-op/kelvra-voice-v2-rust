@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-push-to-talk",
+  "description": "The bundled HUD (main window) may read and change the push-to-talk settings. Nothing else is granted; the overlay window gets no IPC at all (the app drives it with eval).",
+  "windows": ["main"],
+  "permissions": [
+    "allow-ptt-get-config",
+    "allow-ptt-set-config",
+    "allow-ptt-capture-pause"
+  ]
+}

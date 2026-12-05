@@ -16,7 +16,11 @@ use voice_audio::{resolve_speaker, UNIDENTIFIED};
 use voice_config::latency::ms_since;
 use voice_store::now_epoch;
 
+use voice_audio::FrameTap;
+use voice_engines::StreamOpenError;
+
 use crate::http::{header_str, http_error, json_status, ok, read_form, set_header, validation_error, missing, Params, QueryMap};
+use crate::routes_stream::{publish_items, NativeStream};
 use crate::state::AppState;
 
 static IDEM_KEY_RX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[a-zA-Z0-9_\-\.:]+$").unwrap());
@@ -322,31 +326,110 @@ pub async fn transcribe(State(st): State<Arc<AppState>>, headers: HeaderMap, req
     resp
 }
 
-/// `POST /api/dictate/start?mode=`.
+/// Stop and discard the current native stream, if any (no upload).
+async fn discard_native_stream(st: &AppState) {
+    if let Some(prev) = st.streams.take_native() {
+        st.capture.set_frame_tap(None);
+        if let Ok(mut s) = prev.task.await {
+            s.cancel().await;
+        }
+    }
+}
+
+/// Feed native capture frames to a private engine stream for hub session
+/// `sid` and publish its partials while recording.
+async fn start_native_stream(st: &Arc<AppState>, sid: &str) -> Result<Value, StreamOpenError> {
+    discard_native_stream(st).await;
+    let session = st.transcriber.open_stream(None, None).await?;
+    let info = json!({
+        "engine": session.display_name(),
+        "engine_id": session.engine_id(),
+        "streaming_type": session.streaming_type(),
+    });
+    let display = session.display_name();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let tap: FrameTap = Arc::new(move |pcm: &[u8]| {
+        let _ = tx.send(pcm.to_vec());
+    });
+    let st2 = st.clone();
+    let sid2 = sid.to_string();
+    let task = tokio::spawn(async move {
+        let mut session = session;
+        let mut blocked = false;
+        while let Some(pcm) = rx.recv().await {
+            if blocked {
+                continue;
+            }
+            if st2.transcriber.local_only() && session.is_cloud() {
+                // Local-only switched on during capture: nothing more leaves the machine.
+                session.cancel().await;
+                blocked = true;
+                continue;
+            }
+            if let Err(e) = session.feed(&pcm).await {
+                tracing::warn!("native stream: feed failed on {}: {e}", session.engine_id());
+            }
+            if let Some(e) = session.take_error() {
+                tracing::warn!("native stream: decode failed on {}: {e}", session.engine_id());
+            }
+            let items = session.drain_partials();
+            let name = session.display_name();
+            publish_items(&st2, &sid2, &name, items, true);
+        }
+        session
+    });
+    st.capture.set_frame_tap(Some(tap));
+    st.streams.set_native(NativeStream { sid: sid.to_string(), engine: display, task });
+    Ok(info)
+}
+
+/// `POST /api/dictate/start?mode=&session=`.
+///
+/// With `session`, native capture frames stream into a private engine
+/// session while recording and partials go to the hub
+/// (`GET /api/transcribe/stream?session=`). Without it, capture is batch.
 pub async fn dictate_start(State(st): State<Arc<AppState>>, Query(q): Query<QueryMap>) -> Response {
     let mut p = Params::query(&q);
     let mode = p.opt_str("mode");
+    let session = p.opt_str("session").filter(|s| !s.trim().is_empty());
     if let Err(r) = p.finish() {
         return r;
     }
     let tts_stop = st.tts.request_stop();
+    let was_recording = st.capture.is_recording();
     let started = match st.capture.start_recording(mode.as_deref()) {
         Ok(b) => b,
         Err(e) if e.is_invalid() => return http_error(400, e.to_string()),
         Err(e) => return http_error(503, e.to_string()),
     };
-    if st.native_microphone {
-        if let Err(e) = st.capture.start_microphone() {
-            tracing::warn!("Native microphone unavailable, capture stays buffer-only: {e}");
-        }
-    }
-    ok(json!({
+    let mut body = json!({
         "success": started,
         "status": "recording",
         "capture_mode": st.capture.capture_mode(),
         "vad_state": st.capture.vad_state(),
         "tts_stop": tts_stop,
-    }))
+    });
+    if let Some(s) = session {
+        let sid = st.hub.get_or_create(&s);
+        body["session"] = json!(sid);
+        if st.hub.is_closed(&sid) {
+            body["stream_error"] = json!({"error": "session_closed", "detail": "Session already finalized; use a new session id."});
+        } else {
+            match start_native_stream(&st, &sid).await {
+                Ok(info) => body["stream"] = info,
+                Err(e) => body["stream_error"] = json!({"error": e.code(), "detail": e.message()}),
+            }
+        }
+    } else if !was_recording {
+        // A new batch recording: a stale stream from an unfinished session must not take its frames.
+        discard_native_stream(&st).await;
+    }
+    if st.native_microphone {
+        if let Err(e) = st.capture.start_microphone() {
+            tracing::warn!("Native microphone unavailable, capture stays buffer-only: {e}");
+        }
+    }
+    ok(body)
 }
 
 /// `POST /api/dictate/stop` (query params, like the Python signature).
@@ -358,19 +441,64 @@ pub async fn dictate_stop(State(st): State<Arc<AppState>>, Query(q): Query<Query
     let language = p.opt_str("language");
     let speaker_id = p.opt_str("speaker_id");
     let identify_speaker = p.bool_or("identify_speaker", true);
+    let session_q = p.opt_str("session").filter(|s| !s.trim().is_empty());
     if let Err(r) = p.finish() {
         return r;
     }
     let t_total = Instant::now();
+    let native = st.streams.take_native();
     let audio = st.capture.stop_recording();
+    // Closing the tap drops the frame sender, so the stream task drains and returns its session.
+    st.capture.set_frame_tap(None);
+    let stream_sid = native.as_ref().map(|n| n.sid.clone()).or_else(|| session_q.map(|s| st.hub.get_or_create(&s)));
+    let mut native_session = match native {
+        Some(ns) => match ns.task.await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::warn!("native stream task failed: {e}");
+                None
+            }
+        },
+        None => None,
+    };
     if audio.is_empty() {
-        return ok(json!({"success": false, "error": "No audio buffer captured", "transcript": ""}));
+        if let Some(mut s) = native_session.take() {
+            s.cancel().await;
+        }
+        let mut body = json!({"success": false, "error": "No audio buffer captured", "transcript": ""});
+        if let Some(sid) = &stream_sid {
+            body["session"] = json!(sid);
+        }
+        return ok(body);
     }
     let speaker = resolve_speaker(&st.speakers, &audio, speaker_id.as_deref(), identify_speaker);
     let scope_speaker = speaker.get("scope_speaker").and_then(Value::as_str).map(str::to_string);
 
     let t0 = Instant::now();
-    let stt = st.transcriber.transcribe_audio_bytes(&audio, "dictation.wav", language.as_deref()).await;
+    let stt = match native_session.take() {
+        Some(mut s) => {
+            let name = s.display_name();
+            let res = if st.transcriber.local_only() && s.is_cloud() {
+                s.cancel().await;
+                Err(voice_engines::transcriber::LOCAL_ONLY_BLOCK_MESSAGE.to_string())
+            } else {
+                s.finish(language.as_deref()).await.map_err(|e| e.to_string())
+            };
+            let latency = ms_since(t0);
+            match res {
+                Ok(t) => json!({
+                    "success": true,
+                    "transcript": t,
+                    "engine": name,
+                    "language_code": s.last_detected_language(),
+                    "latency_ms": latency,
+                    "streaming_type": s.streaming_type(),
+                }),
+                Err(e) => json!({"success": false, "transcript": "", "engine": name, "error": e, "latency_ms": latency}),
+            }
+        }
+        None => st.transcriber.transcribe_audio_bytes(&audio, "dictation.wav", language.as_deref()).await,
+    };
     let transcribe_ms = ms_since(t0);
     let raw = stt.get("transcript").and_then(Value::as_str).unwrap_or("").to_string();
     let lang_for_dict = match stt.get("language_code").and_then(Value::as_str) {
@@ -414,6 +542,17 @@ pub async fn dictate_stop(State(st): State<Arc<AppState>>, Query(q): Query<Query
         "capture_mode": st.capture.capture_mode(),
         "vad_state": st.capture.vad_state(),
     });
+    let mut payload = payload;
+    if let Some(e) = stt.get("error").and_then(Value::as_str) {
+        payload["stt_error"] = json!(e);
+    }
+    if let Some(sid) = &stream_sid {
+        payload["session"] = json!(sid);
+        let engine = payload["engine"].as_str().unwrap_or("unknown").to_string();
+        st.hub.clear_engine_binding(sid);
+        let final_ev = st.hub.publish_final(sid, &corrected.final_text, &engine);
+        st.relay.spawn_relay(&final_ev);
+    }
     st.log_history(payload.clone());
     ok(payload)
 }

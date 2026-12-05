@@ -124,6 +124,23 @@ pub struct EngineSelectRequest {
 }
 model!(EngineSelectRequest, ["engine_id"]);
 
+/// Body of `POST /api/learning/candidates/{accept,dismiss}`.
+#[derive(Deserialize)]
+pub struct LearningCandidateRequest {
+    pub wrong: String,
+    #[serde(default)]
+    pub right: Option<String>,
+}
+model!(LearningCandidateRequest, ["wrong"]);
+
+/// Body of `POST /api/learning/reset` (fail-closed).
+#[derive(Deserialize, Default)]
+pub struct LearningResetRequest {
+    #[serde(default)]
+    pub confirm: bool,
+}
+model!(LearningResetRequest, []);
+
 /// Shared by Groq, Deepgram and Sarvam key routes.
 #[derive(Deserialize)]
 pub struct KeyRequest {

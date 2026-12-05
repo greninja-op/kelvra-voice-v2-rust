@@ -116,7 +116,11 @@ pub struct Config {
     // Audio devices (P2-11)
     pub audio_gain_default: f64,
 
-    // Transcript memory (P2-13)
+    // Transcript memory (P2-13).
+    // `transcript_retention_days`: a startup sweep deletes transcripts and
+    // correction events older than this. Default 30. A value of 0 means keep
+    // forever (the sweep and auto-purge become no-ops). `transcript_max_turns`:
+    // per-conversation cap enforced on insert (oldest turns beyond it dropped).
     pub transcript_retention_days: i64,
     pub transcript_max_turns: i64,
 

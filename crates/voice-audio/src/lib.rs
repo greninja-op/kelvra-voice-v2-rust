@@ -20,7 +20,7 @@ pub mod vad;
 pub mod wake_word;
 pub mod wav;
 
-pub use audio_capture::{AudioCapture, CAPTURE_MODE_AUTO, CAPTURE_MODE_MANUAL};
+pub use audio_capture::{AudioCapture, FrameTap, CAPTURE_MODE_AUTO, CAPTURE_MODE_MANUAL};
 pub use audio_devices::{
     apply_input_gain, echo_cancellation_info, enumerate_devices, measure_noise_floor,
     noise_suppression_info, normalize_device_id, normalize_kind, validate_gain, AudioDeviceManager,

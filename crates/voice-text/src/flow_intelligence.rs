@@ -335,6 +335,14 @@ pub struct CommandApplyRequest {
 pub struct AutoAddWatcherRequest {
     pub original_inserted: String,
     pub current_field_text: String,
+    /// Optional learning scope / provenance (Phase B). Backward compatible:
+    /// older callers omit these and get default-scope learning.
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub speaker_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 /// Result of the post-paste auto-learn watcher

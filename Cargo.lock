@@ -2263,11 +2263,16 @@ name = "kelvra-voice-app"
 version = "2.0.0"
 dependencies = [
  "anyhow",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "voice-config",
  "voice-server",
  "windows 0.61.3",
@@ -5321,6 +5326,20 @@ dependencies = [
  "tracing",
  "uuid",
  "voice-config",
+]
+
+[[package]]
+name = "voice-eval"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "voice-config",
+ "voice-engines",
+ "voice-store",
 ]
 
 [[package]]

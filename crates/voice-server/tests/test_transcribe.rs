@@ -371,19 +371,41 @@ async fn test_chunk_finalize_carry_first_partial() {
 // ---------------------------------------------------------------- flow intelligence auto-add
 
 #[tokio::test]
-async fn test_post_paste_auto_add_watcher_real_dictionary() {
-    let app = TestApp::with_real_data();
+async fn test_post_paste_auto_add_watcher_is_evidence_gated() {
+    // Phase B: one observation stages a candidate; it is not promoted yet.
+    let app = TestApp::new();
     let r = app
-        .post_json("/api/dictionary/auto-add", json!({"original_inserted": "we configured fast api", "current_field_text": "we configured FastAPI"}))
+        .post_json(
+            "/api/dictionary/auto-add",
+            json!({"original_inserted": "we configured fast api", "current_field_text": "we configured FastAPI"}),
+        )
         .await;
     assert_eq!(r.status, 200);
     let d = r.json();
-    assert_eq!(d["success"], true);
+    assert_eq!(d["success"], false, "one observation must not promote: {d}");
+    assert_eq!(d["status"], "observed");
+    assert_eq!(d["observations"], 1);
     assert_eq!(d["detected_correction"]["spoken"], "fast api");
     assert_eq!(d["detected_correction"]["replacement"], "FastAPI");
-    assert_eq!(d["detected_correction"]["added_via"], "auto");
-    let none = app.post_json("/api/dictionary/auto-add", json!({"original_inserted": "same", "current_field_text": "same"})).await;
-    assert_eq!(none.json(), json!({"success": false, "detected_correction": null}));
+
+    // A second observation in a different context promotes the rule.
+    let r2 = app
+        .post_json(
+            "/api/dictionary/auto-add",
+            json!({"original_inserted": "the fast api layer", "current_field_text": "the FastAPI layer"}),
+        )
+        .await;
+    let d2 = r2.json();
+    assert_eq!(d2["status"], "promoted", "{d2}");
+    assert_eq!(d2["success"], true);
+
+    // No diff -> nothing learned, shape preserved.
+    let none = app
+        .post_json("/api/dictionary/auto-add", json!({"original_inserted": "same", "current_field_text": "same"}))
+        .await;
+    let nd = none.json();
+    assert_eq!(nd["success"], false);
+    assert_eq!(nd["detected_correction"], json!(null));
 }
 
 // ---------------------------------------------------------------- history persistence

@@ -6,6 +6,7 @@
 //! Local-only guard: Python blocked `sarvam` and `groq_whisper` only. The port
 //! also blocks `model_api` while it is in its cloud sub-mode (it uploads audio to
 //! OpenAI), since local-only promises zero outbound audio.
+use crate::streaming::{SharedEngineSession, StreamSession};
 use crate::transcription::{EngineRegistry, TranscriptionEngine};
 use crate::util::ms_since_1dp;
 use serde_json::{json, Map, Value};
@@ -19,6 +20,41 @@ pub const LOCAL_ONLY_BLOCK_MESSAGE: &str = "Cloud engine blocked: local-only mod
 Please disable 'Air-Gap Local Guarantee' in Settings to use Groq Cloud.";
 
 const CLOUD_ENGINE_IDS: [&str; 3] = ["model_api", "sarvam", "groq_whisper"];
+
+/// Why a streaming session could not be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamOpenError {
+    /// Local-only mode blocks the selected cloud engine (nothing was sent).
+    LocalOnly(String),
+    /// No model, no key, or the engine failed to start.
+    Unavailable(String),
+    /// A shared engine is already serving another stream.
+    Busy(String),
+}
+
+impl StreamOpenError {
+    /// Short machine code for ERROR frames.
+    pub fn code(&self) -> &'static str {
+        match self {
+            StreamOpenError::LocalOnly(_) => "local_only",
+            StreamOpenError::Unavailable(_) => "engine_unavailable",
+            StreamOpenError::Busy(_) => "engine_busy",
+        }
+    }
+    pub fn message(&self) -> &str {
+        match self {
+            StreamOpenError::LocalOnly(m) | StreamOpenError::Unavailable(m) | StreamOpenError::Busy(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for StreamOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code(), self.message())
+    }
+}
+
+impl std::error::Error for StreamOpenError {}
 
 pub struct TranscriberEngine {
     pub provider: String,
@@ -120,12 +156,21 @@ impl TranscriberEngine {
         let result = if engine.supports_one_shot() {
             engine.transcribe_one_shot(audio).await
         } else {
-            async {
-                engine.start_session(language).await?;
-                engine.feed_audio(audio).await?;
-                engine.end_session(None).await
+            // Shared engine state: never interleave with a live stream.
+            match self.registry.leases.try_acquire(engine.engine_id()) {
+                Some(_lease) => {
+                    async {
+                        engine.start_session(language).await?;
+                        engine.feed_audio(audio).await?;
+                        engine.end_session(None).await
+                    }
+                    .await
+                }
+                None => Err(anyhow::anyhow!(
+                    "{} is busy with another streaming session; try again when it ends.",
+                    engine.display_name()
+                )),
             }
-            .await
         };
         let latency = ms_since_1dp(t0);
         match result {
@@ -156,6 +201,38 @@ impl TranscriberEngine {
                 })
             }
         }
+    }
+
+    /// Open a private streaming session on `engine` (default: the active one).
+    ///
+    /// Local-only refuses every cloud engine before anything is opened, so no
+    /// audio can leave the machine. Engines without a private session type are
+    /// leased exclusively: a second concurrent stream gets [`StreamOpenError::Busy`].
+    pub async fn open_stream(
+        &self,
+        engine: Option<Arc<dyn TranscriptionEngine>>,
+        language: Option<&str>,
+    ) -> Result<Box<dyn StreamSession>, StreamOpenError> {
+        let engine = engine.unwrap_or_else(|| self.active_engine());
+        if self.local_only() && engine.is_cloud() {
+            return Err(StreamOpenError::LocalOnly(LOCAL_ONLY_BLOCK_MESSAGE.to_string()));
+        }
+        match engine.open_stream(language) {
+            Some(Ok(s)) => return Ok(s),
+            Some(Err(e)) => return Err(StreamOpenError::Unavailable(e.to_string())),
+            None => {}
+        }
+        if !engine.is_ready() {
+            return Err(StreamOpenError::Unavailable(format!("{} is not available on this machine.", engine.display_name())));
+        }
+        let Some(lease) = self.registry.leases.try_acquire(engine.engine_id()) else {
+            return Err(StreamOpenError::Busy(format!(
+                "{} is already streaming another session; only one at a time.",
+                engine.display_name()
+            )));
+        };
+        engine.start_session(language).await.map_err(|e| StreamOpenError::Unavailable(e.to_string()))?;
+        Ok(Box::new(SharedEngineSession::new(engine, lease)))
     }
 
     /// Feed one streaming chunk and pop at most one partial (Python `transcribe_chunk_stream`).

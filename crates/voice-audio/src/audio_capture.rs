@@ -36,6 +36,12 @@ pub const CAPTURE_MODE_MANUAL: &str = "manual";
 /// capture. It may call `stop_recording` on a clone of the capture.
 pub type EndpointCallback = Arc<dyn Fn() + Send + Sync>;
 
+/// Receives every buffered 16-bit mono chunk (after input gain) while a
+/// session records, so a streaming engine can transcribe during capture.
+/// Runs on the feeding thread (the microphone thread for native capture):
+/// keep it cheap, e.g. send into a channel.
+pub type FrameTap = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 struct RecState {
     is_recording: bool,
     frames: Vec<u8>,
@@ -69,6 +75,7 @@ struct CaptureInner {
     mic: Mutex<Option<MicHandle>>,
     last_error: Mutex<Option<String>>,
     endpoint_cb: RwLock<Option<EndpointCallback>>,
+    frame_tap: RwLock<Option<FrameTap>>,
 }
 
 impl Drop for CaptureInner {
@@ -104,6 +111,7 @@ impl AudioCapture {
                 mic: Mutex::new(None),
                 last_error: Mutex::new(None),
                 endpoint_cb: RwLock::new(None),
+                frame_tap: RwLock::new(None),
             }),
         }
     }
@@ -240,6 +248,10 @@ impl AudioCapture {
             r.frames.extend_from_slice(&pcm);
             r.capture_mode
         };
+        let tap = self.inner.frame_tap.read().clone();
+        if let Some(tap) = tap {
+            tap(&pcm);
+        }
         if mode != CAPTURE_MODE_AUTO {
             return false;
         }
@@ -304,6 +316,15 @@ impl AudioCapture {
             let frames = std::mem::take(&mut r.frames);
             encode_pcm16(&frames, sr, ch)
         }
+    }
+
+    /// Install (or clear with `None`) the per-chunk [`FrameTap`].
+    pub fn set_frame_tap(&self, tap: Option<FrameTap>) {
+        *self.inner.frame_tap.write() = tap;
+    }
+
+    pub fn has_frame_tap(&self) -> bool {
+        self.inner.frame_tap.read().is_some()
     }
 
     /// Callback for VAD endpoints during native capture.

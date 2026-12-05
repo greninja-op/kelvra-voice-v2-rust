@@ -250,3 +250,46 @@ fn retention_info_and_expiry() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["transcript"], "fresh turn");
 }
+
+// ---- Phase B privacy fixes ------------------------------------------------
+
+#[test]
+fn redact_also_scrubs_raw_transcript() {
+    let (db, _dir) = mem_db();
+    let id = uuid::Uuid::new_v4().to_string();
+    // Both the refined and the raw transcript carry PII.
+    db.log_session(&json!({
+        "id": id,
+        "transcript": "email ada@example.com now",
+        "raw_transcript": "email ada@example.com now please",
+        "conversation_id": "c-redact",
+        "timestamp": voice_store::now_epoch(),
+    }));
+    let res = db.redact_session(&id);
+    assert_eq!(res["applied"], true);
+    let stored = db.get_turn(&id).unwrap();
+    assert!(!stored["transcript"].as_str().unwrap().contains("ada@example.com"));
+    assert!(
+        !stored["raw_transcript"].as_str().unwrap().contains("ada@example.com"),
+        "raw_transcript must be redacted too: {}",
+        stored["raw_transcript"]
+    );
+    assert!(stored["raw_transcript"].as_str().unwrap().contains("[redacted:email]"));
+}
+
+#[test]
+fn max_turns_enforced_on_insert() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = EchoScribeDb::open(dir.path().join("cap.db")).unwrap();
+    db.set_retention_policy(30.0, 3); // cap of 3 turns per conversation
+    let now = voice_store::now_epoch();
+    for i in 0..6 {
+        db.log_session(&turn(&format!("turn {i}"), "capped", Some(now + i as f64)));
+    }
+    let turns = db.get_conversation_turns("capped", 100);
+    assert_eq!(turns.len(), 3, "only the newest 3 turns are kept");
+    // The oldest (turn 0,1,2) were dropped; newest survive.
+    let texts: Vec<&str> = turns.iter().map(|t| t["transcript"].as_str().unwrap()).collect();
+    assert!(texts.contains(&"turn 5"));
+    assert!(!texts.contains(&"turn 0"));
+}

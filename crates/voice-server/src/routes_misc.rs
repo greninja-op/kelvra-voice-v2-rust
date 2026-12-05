@@ -113,6 +113,8 @@ pub async fn history_redact(State(st): State<Arc<AppState>>, body: Bytes) -> Res
         let reason = res.get("reason").and_then(Value::as_str).unwrap_or("turn not found").to_string();
         return http_error(404, reason);
     }
+    // Also redact the in-memory buffer and history.json copies.
+    st.redact_history(&req.session_id);
     ok(res)
 }
 
@@ -142,7 +144,17 @@ pub async fn history_purge(State(st): State<Arc<AppState>>, body: Bytes) -> Resp
     if req.older_than.is_some() && no_conv && !req.purge_all {
         return ok(st.db.purge_transcripts("", req.older_than, false));
     }
-    ok(st.db.purge_transcripts(&req.conversation_id, req.older_than, req.purge_all))
+    let res = st.db.purge_transcripts(&req.conversation_id, req.older_than, req.purge_all);
+    if req.purge_all {
+        // Correction events share the data lifecycle: a full purge clears them too.
+        let corr = st.db.purge_all_corrections();
+        let mut out = res;
+        if let Value::Object(m) = &mut out {
+            m.insert("correction_events_purged".into(), json!(corr));
+        }
+        return ok(out);
+    }
+    ok(res)
 }
 
 /// `POST /api/bridge/dispatch`: form POST to CLI-Workflow `/api/workflow/dispatch`.

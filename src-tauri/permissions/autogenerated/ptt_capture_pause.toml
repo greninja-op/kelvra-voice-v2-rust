@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ptt-capture-pause"
+description = "Enables the ptt_capture_pause command without any pre-configured scope."
+commands.allow = ["ptt_capture_pause"]
+
+[[permission]]
+identifier = "deny-ptt-capture-pause"
+description = "Denies the ptt_capture_pause command without any pre-configured scope."
+commands.deny = ["ptt_capture_pause"]

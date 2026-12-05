@@ -1,8 +1,13 @@
 //! Port of `src/transcription/windows_local.py` (Mode B, on-device).
 //!
-//! ST-3 streaming: sliding window with overlap plus the LocalAgreement commit
-//! policy, so partials carry a stable `confirmed` prefix and a `tentative` tail.
-//! The final pass transcribes the full utterance, not the trimmed window.
+//! Streaming: a growing utterance buffer is re-decoded about every second of
+//! new audio (capped at the last 30 s), and the successive hypotheses of that
+//! same growing audio feed LocalAgreement, so the `confirmed` prefix grows
+//! while the `tentative` tail is still moving. Decodes run on the blocking
+//! pool and no lock is held across a decode. The final pass transcribes the
+//! full utterance. `open_stream` gives each stream private state
+//! ([`crate::streaming::LocalRedecodeStream`]); the shared
+//! `start_session/feed_audio/end_session` path uses the same core.
 //!
 //! Difference from Python (deliberate): Python returned the canned sentence
 //! "Local dictation captured successfully on Windows engine." when no model was
@@ -11,12 +16,12 @@
 use super::local_backends::{self, LocalAsrBackend, LocalBackendKind};
 use super::{PartialItem, PartialQueue, TranscriptionEngine};
 use crate::audio::{decode_to_pcm16k_mono_typed, pcm16le_to_f32, sniff_container, AudioContainer, DecodeError};
-use crate::streaming_commit::{LocalAgreementPolicy, SlidingWindowBuffer};
+use crate::streaming::{LocalRedecodeStream, RedecodeConfig, StreamSession, UtteranceCore};
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::Mutex as AsyncMutex;
 use voice_config::Config;
 
 /// Optional streaming VAD advanced on the same audio (Python `self.vad` duck type).
@@ -29,9 +34,7 @@ pub trait StreamingVad: Send {
 #[derive(Default)]
 struct LocalState {
     active: bool,
-    full_audio: Vec<u8>,
-    window: SlidingWindowBuffer,
-    policy: LocalAgreementPolicy,
+    core: UtteranceCore,
 }
 
 pub struct WindowsLocalEngine {
@@ -39,7 +42,7 @@ pub struct WindowsLocalEngine {
     pub cache_dir: PathBuf,
     backend: Option<Arc<dyn LocalAsrBackend>>,
     unavailable_reason: Option<String>,
-    state: AsyncMutex<LocalState>,
+    state: Mutex<LocalState>,
     split: parking_lot::Mutex<(String, String)>,
     vad: parking_lot::Mutex<Option<Box<dyn StreamingVad>>>,
     partials: PartialQueue,
@@ -95,7 +98,7 @@ impl WindowsLocalEngine {
             cache_dir: default_cache_dir(),
             backend,
             unavailable_reason: reason,
-            state: AsyncMutex::new(LocalState::default()),
+            state: Mutex::new(LocalState { active: false, core: UtteranceCore::new(RedecodeConfig::LOCAL) }),
             split: parking_lot::Mutex::new((String::new(), String::new())),
             vad: parking_lot::Mutex::new(None),
             partials: PartialQueue::default(),
@@ -167,65 +170,86 @@ impl TranscriptionEngine for WindowsLocalEngine {
     }
 
     async fn start_session(&self, _language: Option<&str>) -> anyhow::Result<()> {
-        let mut st = self.state.lock().await;
-        st.full_audio.clear();
-        st.window.reset();
-        st.policy.reset();
+        {
+            let mut st = self.state.lock();
+            st.core.reset();
+            st.active = true;
+        }
         self.partials.clear();
         *self.split.lock() = (String::new(), String::new());
         if let Some(v) = self.vad.lock().as_mut() {
             v.start_listening();
         }
-        st.active = true;
         Ok(())
     }
 
     async fn feed_audio(&self, chunk: &[u8]) -> anyhow::Result<()> {
-        let mut st = self.state.lock().await;
-        if !st.active {
-            return Ok(());
-        }
-        st.full_audio.extend_from_slice(chunk);
+        let job = {
+            let mut st = self.state.lock();
+            if !st.active {
+                return Ok(());
+            }
+            st.core.push(chunk);
+            st.core.take_job()
+        };
         if let Some(v) = self.vad.lock().as_mut() {
             v.process_pcm_bytes(chunk);
         }
-        if !st.window.add(chunk) {
-            return Ok(());
-        }
-        let window = st.window.take_window();
+        let Some(job) = job else { return Ok(()) };
         if self.backend.is_none() {
             // Honest: no model, no partials. end_session reports the reason.
             return Ok(());
         }
-        let hyp = match self.transcribe_buffer(&window).await {
+        // The state lock is released here: the decode runs on the blocking pool.
+        let hyp = match self.transcribe_buffer(&job.pcm).await {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!("windows_local window transcription failed: {e}");
                 String::new()
             }
         };
-        if !hyp.is_empty() {
-            let (confirmed, tentative) = st.policy.update(&hyp);
-            *self.split.lock() = (confirmed.clone(), tentative.clone());
-            let whole = format!("{confirmed} {tentative}").trim().to_string();
-            let text = if whole.is_empty() { hyp } else { whole };
-            self.partials.push(PartialItem::Split { kind: None, text, confirmed, tentative });
+        let item = self.state.lock().core.apply(&job, &hyp);
+        if let Some(item) = item {
+            if let PartialItem::Split { confirmed, tentative, .. } = &item {
+                *self.split.lock() = (confirmed.clone(), tentative.clone());
+            }
+            self.partials.push(item);
         }
         Ok(())
     }
 
     async fn end_session(&self, _language: Option<&str>) -> anyhow::Result<String> {
         let source = {
-            let mut st = self.state.lock().await;
+            let mut st = self.state.lock();
             st.active = false;
-            let src = std::mem::take(&mut st.full_audio);
-            st.window.reset();
+            let src = st.core.take_audio();
+            st.core.reset();
             src
         };
         if source.is_empty() {
             return Ok(String::new());
         }
         self.transcribe_buffer(&source).await
+    }
+
+    async fn cancel_session(&self) {
+        {
+            let mut st = self.state.lock();
+            st.active = false;
+            st.core.reset();
+        }
+        self.partials.clear();
+    }
+
+    fn open_stream(&self, _language: Option<&str>) -> Option<anyhow::Result<Box<dyn StreamSession>>> {
+        Some(match self.backend.clone() {
+            Some(b) => Ok(Box::new(LocalRedecodeStream::new(b, self.display_name(), RedecodeConfig::LOCAL))
+                as Box<dyn StreamSession>),
+            None => Err(anyhow::anyhow!(
+                "{}",
+                self.unavailable_reason.clone().unwrap_or_else(|| "No local speech model available.".into())
+            )),
+        })
     }
 
     fn supports_one_shot(&self) -> bool {
