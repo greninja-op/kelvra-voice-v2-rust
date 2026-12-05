@@ -189,12 +189,12 @@ h2.display-serif { font-size: 20px; line-height: 1.4; }
   height: 44px;
   min-height: 44px;
   max-height: 44px;
-  background: #1E1E1C !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  background: #262624;
+  border-bottom: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-5, 20px) 0 var(--space-5, 20px);
   user-select: none;
   box-sizing: border-box;
   overflow: hidden;
@@ -356,17 +356,23 @@ h2.display-serif { font-size: 20px; line-height: 1.4; }
   max-height: calc(100vh - 44px);
   width: 100vw;
   max-width: 100vw;
-  overflow: hidden;
+  overflow: visible;
   box-sizing: border-box;
+  background: #262624;
 }
 
 /* ==========================================================================
    REGION 1: LEFT SIDEBAR
    ========================================================================== */
 .left-sidebar {
-  width: 240px;
-  background: #1E1E1C !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+  width: 232px;
+  margin: 14px 0 14px 14px;
+  background: #1E1E1C;
+  border: 1px solid rgba(255, 255, 255, 0.03);
+  border-radius: 16px;
+  box-shadow:
+    0 2px 6px -1px rgba(0, 0, 0, 0.28),
+    0 12px 32px -8px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -1660,7 +1666,7 @@ input:checked + .toggle-slider:before {
 
 .groq-stat-card {
   background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.03);
   border-radius: var(--radius-xs);
   padding: 6px 8px;
   display: flex;
@@ -1977,7 +1983,7 @@ input:checked + .toggle-slider:before {
   padding: 10px 12px;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.03);
   cursor: pointer;
   transition: all 120ms;
 }
@@ -3018,3 +3024,775 @@ input:checked + .toggle-slider:before {
 }
 
 
+
+/* ==========================================================================
+   SEAMLESS CANVAS: page chrome shares the app background (no visible layers).
+   The floating sidebar is the only raised surface.
+   ========================================================================== */
+html,
+body,
+.app-container,
+.main-pane,
+.main-view-container,
+.main-view-container.active,
+.window-topbar,
+.view-header-bar,
+.dictation-feed-container,
+.conversation-thread,
+.composer-container,
+.style-view-scroll,
+.transforms-content-wrap,
+.transforms-split-view,
+.transform-pane,
+.transform-presets-bar,
+.pane-header-row,
+.pane-footer-row,
+.snippets-view-content,
+.snippets-grid,
+.notetaker-layout,
+.notetaker-list-pane,
+.notetaker-detail-pane,
+.note-detail-topbar,
+.app-context-line,
+.command-diff-container,
+.style-rules-panel,
+.app-routing-table-wrap {
+  background-color: #262624 !important;
+  background-image: none !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.window-topbar,
+.view-header-bar,
+.pane-header-row,
+.pane-footer-row,
+.note-detail-topbar,
+.composer-container {
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+  border-left: 0 !important;
+  border-right: 0 !important;
+}
+
+.notetaker-list-pane,
+.notetaker-detail-pane,
+.transform-pane,
+.transform-pane + .transform-pane,
+.result-pane {
+  border-left: 0 !important;
+  border-right: 0 !important;
+}
+
+/* ==========================================================================
+   COPY CLEANUP: explanatory text is not shown anywhere in the HUD.
+   ========================================================================== */
+.view-subtitle,
+.stat-caption,
+.meter-sub,
+.milestone-desc,
+.tone-desc,
+.rule-desc,
+.item-desc,
+.intro-bubble,
+.snippets-intro-strip,
+.app-context-line,
+.note-meta-row,
+.turn-author,
+.app-source-icon {
+  display: none !important;
+}
+
+/* ==========================================================================
+   COMPOSER FIX: the main pane is a fixed column. The feed scrolls and the
+   composer stays pinned to the bottom of the window.
+   ========================================================================== */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+.main-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.main-view-container.active {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.dictation-feed-container {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.composer-container {
+  flex: 0 0 auto;
+}
+
+/* ==========================================================================
+   MOTION: Apple-style curves and durations.
+   Ease: iOS standard curve cubic-bezier(0.32, 0.72, 0, 1) for movement,
+   cubic-bezier(0.25, 0.1, 0.25, 1) for colour and opacity.
+   Fast 160ms for hover and colour, base 260ms for movement, slow 380ms for panels.
+   ========================================================================== */
+:root {
+  --m-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --m-ease-soft: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --m-fast: 160ms;
+  --m-base: 260ms;
+  --m-slow: 380ms;
+}
+
+button,
+input,
+select,
+textarea,
+.action-btn,
+.mini-btn,
+.mini-tool-btn,
+.tool-btn,
+.preset-pill,
+.tone-card,
+.sidebar-nav-item,
+.icon-nav-btn,
+.composer-mic-btn,
+.composer-pause-btn,
+.composer-action-btn,
+.diff-action-btn,
+.palette-item,
+.rule-select,
+.table-select,
+.toggle-switch .slider,
+.toggle-switch .slider::before {
+  transition:
+    background-color var(--m-fast) var(--m-ease-soft),
+    color var(--m-fast) var(--m-ease-soft),
+    border-color var(--m-fast) var(--m-ease-soft),
+    box-shadow var(--m-base) var(--m-ease-soft),
+    transform var(--m-base) var(--m-ease),
+    opacity var(--m-fast) var(--m-ease-soft);
+}
+
+/* Press feedback: buttons and cards compress slightly, like iOS controls. */
+button:active:not(:disabled),
+.action-btn:active,
+.mini-btn:active,
+.mini-tool-btn:active,
+.tool-btn:active,
+.preset-pill:active,
+.tone-card:active,
+.sidebar-nav-item:active,
+.composer-mic-btn:active {
+  transform: scale(0.97);
+}
+
+/* Focus: a soft terracotta ring, no default browser outline. */
+:where(button, input, select, textarea, [contenteditable]):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.22);
+}
+
+/* Fields: the Kelvra inset surface, hairline border, focus ring.
+   :where() keeps these at zero specificity so component styles (search
+   wrappers, the note title) win. */
+:where(input[type="text"], input:not([type]), textarea, select) {
+  background-color: #1A1918;
+  color: #F5F1EA;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  font-family: var(--font-sans, Inter, system-ui, sans-serif);
+}
+
+:where(input[type="text"], input:not([type]), textarea, select):focus {
+  border-color: rgba(217, 119, 87, 0.7);
+  box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.18);
+  outline: none;
+}
+
+:where(input, textarea)::placeholder {
+  color: #736F66;
+  transition: opacity var(--m-fast) var(--m-ease-soft);
+}
+
+input[type="text"]:focus::placeholder,
+textarea:focus::placeholder {
+  opacity: 0.5;
+}
+
+/* Selects (fallback before the Kelvra dropdown takes over): no OS chevron. */
+:where(select) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 6px 30px 6px 10px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23A39E93' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+}
+
+select option {
+  background: #1E1E1C;
+  color: #F5F1EA;
+}
+
+/* Views: fade and rise in on switch. */
+@keyframes kv-view-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes kv-panel-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+.main-view-container.active {
+  animation: kv-view-in var(--m-base) var(--m-ease) both;
+}
+
+.snippet-drawer,
+.command-diff-container {
+  animation: kv-panel-in var(--m-slow) var(--m-ease) both;
+}
+
+/* Reduced motion: no movement, only instant state changes. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ==========================================================================
+   FLOATING RIGHT PANEL (Settings and artifacts): a rounded card that sits
+   on the canvas like the sidebar.
+   ========================================================================== */
+.right-panel {
+  margin: 14px 14px 14px 0;
+  background: #1E1E1C !important;
+  border: 1px solid rgba(255, 255, 255, 0.03) !important;
+  border-radius: 16px;
+  box-shadow:
+    0 2px 6px -1px rgba(0, 0, 0, 0.28),
+    0 12px 32px -8px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+
+.right-panel .artifact-header {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+}
+
+/* Fullscreen keeps the edge-to-edge layout. */
+.right-panel.fullscreen {
+  margin: 0;
+  border-radius: 0;
+  border: 0 !important;
+  box-shadow: none;
+}
+
+/* ==========================================================================
+   LAYOUT: brand lives in the sidebar; the top bar's right side is the
+   header slot for the right panel (Settings, Dictionary).
+   ========================================================================== */
+.window-topbar {
+  justify-content: flex-end;
+  padding: 0 14px 0 0;
+}
+
+.topbar-left {
+  display: none;
+}
+
+.topbar-right {
+  height: 100%;
+  width: 0;
+  overflow: visible;
+  transition: width var(--m-base) var(--m-ease);
+}
+
+.topbar-right:not(:empty) {
+  width: clamp(340px, 32vw, 440px);
+}
+
+.topbar-right > .artifact-header.in-topbar {
+  width: 100%;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  background: transparent !important;
+  border: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  animation: kv-view-in var(--m-base) var(--m-ease) both;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 18px 18px 14px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  margin: 0 10px 6px 10px;
+}
+
+.sidebar-brand .app-wordmark {
+  font-size: 17px;
+}
+
+/* ==========================================================================
+   FULL-HEIGHT CARDS: no empty top bar. The sidebar brand and the panel
+   header are the same 64px band, each inside its own rounded card.
+   ========================================================================== */
+.window-topbar {
+  display: none !important;
+}
+
+.app-container {
+  height: 100vh !important;
+  max-height: 100vh !important;
+  background: #262624;
+}
+
+.sidebar-brand {
+  height: 64px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 0;
+  flex-shrink: 0;
+}
+
+.right-panel > .artifact-header {
+  height: 64px;
+  box-sizing: border-box;
+  padding: 0 18px;
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* Sidebar brand: the name is centred in its 64px band. */
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 0;
+  gap: 0;
+}
+
+.sidebar-brand .app-wordmark {
+  font-size: 18px;
+  line-height: 1;
+  margin: 0;
+}
+
+/* Settings typography: Lora for titles, Inter for body text, JetBrains Mono for labels. */
+#artifactContentBody {
+  font-family: var(--font-sans, Inter, system-ui, sans-serif);
+}
+
+#artifactContentBody h1,
+#artifactContentBody h2,
+#artifactContentBody h3,
+#artifactContentBody h4,
+#artifactContentBody .settings-card-title,
+#artifactContentBody .card-title,
+#artifactContentBody .settings-section-title {
+  font-family: var(--font-serif, Lora, Georgia, serif);
+  font-weight: 600;
+  letter-spacing: 0.1px;
+}
+
+#artifactContentBody h3,
+#artifactContentBody .settings-card-title {
+  font-size: 17px;
+}
+
+.right-panel > .artifact-header .artifact-title {
+  font-family: var(--font-serif, Lora, Georgia, serif);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   KELVRA CONTROLS (dropdowns, checkboxes, tooltips) - tokens and fit
+   ========================================================================== */
+:root {
+  --ease-out: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.k-select.k-select {
+  height: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #1A1918;
+  border-radius: 8px;
+}
+
+.k-select.k-select:hover {
+  background: #2E2D2A;
+}
+
+.k-select.k-select.is-open {
+  border-color: rgba(217, 119, 87, 0.55);
+  box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.16);
+}
+
+.k-menu.k-menu {
+  background: #2E2D2A;
+  border-color: rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 16px 36px -8px rgba(0, 0, 0, 0.55);
+}
+
+.k-opt.k-opt.is-active {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* Checkboxes outside toggle switches use the Kelvra box everywhere. */
+:where(input[type="checkbox"]):not(.toggle-switch input) {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  border-radius: 4px;
+  background: #1A1918;
+  cursor: pointer;
+}
+
+:where(input[type="checkbox"]):not(.toggle-switch input):checked {
+  border-color: #D97757;
+  background: #D97757 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%231E1E1C' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") no-repeat center;
+}
+
+/* ==========================================================================
+   SEARCH FIELDS (Notetaker, Dictionary): one box, icon inside, ring on the box.
+   ========================================================================== */
+.kv-search,
+.dict-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: #1A1918;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  color: #736F66;
+  cursor: text;
+  transition: border-color var(--m-fast) var(--m-ease-soft), box-shadow var(--m-base) var(--m-ease-soft);
+}
+
+.kv-search:focus-within,
+.dict-search-wrap:focus-within {
+  border-color: rgba(217, 119, 87, 0.55);
+  box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.14);
+  color: #A39E93;
+}
+
+.kv-search input,
+.dict-search-wrap input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0;
+  box-shadow: none !important;
+  outline: none;
+  color: #F5F1EA;
+  font: 400 13px/1 var(--font-sans, Inter, system-ui, sans-serif);
+}
+
+/* ==========================================================================
+   ICON BUTTONS
+   ========================================================================== */
+.kv-icon-btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  color: #A39E93;
+  cursor: pointer;
+}
+
+.kv-icon-btn:hover {
+  background: #2E2D2A;
+  color: #F5F1EA;
+}
+
+.kv-icon-btn.danger:hover {
+  background: rgba(224, 82, 82, 0.12);
+  border-color: rgba(224, 82, 82, 0.3);
+  color: #E58A8A;
+}
+
+/* ==========================================================================
+   NOTETAKER
+   ========================================================================== */
+.notetaker-layout {
+  gap: 8px;
+  padding: 4px 20px 0 28px;
+}
+
+.notetaker-list-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 268px;
+  padding-top: 8px;
+}
+
+.notetaker-detail-pane {
+  padding: 8px 8px 28px 28px;
+  max-width: 880px;
+}
+
+.notetaker-notes-scroll {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.pane-subsearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 4px 0;
+  border: 0;
+}
+
+.pane-subsearch .kv-search {
+  flex: 1;
+}
+
+.notetaker-notes-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.note-list-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background-color var(--m-fast) var(--m-ease-soft), border-color var(--m-fast) var(--m-ease-soft);
+}
+
+.note-list-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.note-list-item.active {
+  background: #1E1E1C;
+  border-color: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 2px 0 0 #D97757;
+}
+
+.note-item-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #F5F1EA;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-item-sub {
+  margin-top: 3px;
+  font: 400 11.5px/1.3 var(--font-mono, "JetBrains Mono", monospace);
+  color: #736F66;
+}
+
+.note-detail-topbar {
+  gap: 12px;
+  padding-bottom: 6px;
+}
+
+.note-title-input {
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid transparent !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  font-family: var(--font-serif, Lora, Georgia, serif);
+  font-size: 24px;
+  font-weight: 600;
+  color: #F5F1EA;
+  text-overflow: ellipsis;
+  transition: border-color var(--m-fast) var(--m-ease-soft);
+}
+
+.note-title-input:hover {
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.note-title-input:focus {
+  border-bottom-color: rgba(217, 119, 87, 0.7) !important;
+}
+
+.note-title-input::placeholder {
+  color: #736F66;
+}
+
+.notetaker-card {
+  background: #1E1E1C;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 14px;
+  padding: 16px 18px;
+}
+
+.notetaker-card .card-label {
+  font: 500 11px/1 var(--font-mono, "JetBrains Mono", monospace);
+  letter-spacing: 0.8px;
+  color: #736F66;
+  margin-bottom: 10px;
+}
+
+.summary-text:empty::before {
+  content: "No summary yet";
+  color: #736F66;
+}
+
+.action-item-row {
+  padding: 6px 0;
+}
+
+.action-item-row span {
+  transition: opacity var(--m-fast) var(--m-ease-soft);
+}
+
+/* Record: Kelvra terracotta instead of browser red. */
+.action-btn.record-toggle-btn {
+  background: #D97757;
+  color: #1E1E1C;
+  border: 0;
+}
+
+.action-btn.record-toggle-btn:hover {
+  background: #E08567;
+}
+
+.rec-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  font-size: 0;
+}
+
+.action-btn.record-toggle-btn.recording .rec-dot {
+  animation: kv-rec-blink 1.2s var(--m-ease-soft) infinite;
+}
+
+@keyframes kv-rec-blink {
+  50% { opacity: 0.35; }
+}
+
+.transcript-accordion {
+  background: #1E1E1C;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 14px;
+  padding: 0;
+}
+
+.transcript-accordion summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 16px;
+  font-size: 13px;
+  color: #A39E93;
+}
+
+.transcript-accordion summary::-webkit-details-marker {
+  display: none;
+}
+
+.transcript-accordion summary:hover {
+  color: #F5F1EA;
+}
+
+.kv-disclosure {
+  transition: transform var(--m-base) var(--m-ease);
+}
+
+.transcript-accordion[open] .kv-disclosure {
+  transform: rotate(90deg);
+}
+
+.transcript-body {
+  padding: 0 16px 16px 38px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: #F5F1EA;
+  outline: none;
+}
+
+.transcript-body:empty::before {
+  content: "No transcript";
+  color: #736F66;
+}
+
+.note-list-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #736F66;
+}
+
+/* No note selected: hide the editor, show one quiet line. */
+.notetaker-detail-pane.is-empty > * {
+  display: none !important;
+}
+
+.notetaker-detail-pane.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.notetaker-detail-pane.is-empty::before {
+  content: "Record a meeting or paste a transcript to create a note";
+  font-size: 13.5px;
+  color: #736F66;
+}

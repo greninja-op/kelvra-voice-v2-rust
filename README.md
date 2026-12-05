@@ -37,6 +37,11 @@ in `data/.vault.enc` instead of the OS credential store.
 If port 8765 already serves Kelvra Voice, the desktop app attaches its window to it. If the
 port is taken by something else, the app uses a free local port.
 
+The desktop app bundles `ui/` at build time (same layout as KELVRA Bench), so UI changes need
+`cargo build --release -p kelvra-voice-app` before they show in the app. Dropdowns, checkboxes and
+tooltips use `ui/js/kelvra_controls.js`, copied from Bench. For a headless UI screenshot (no window),
+run `powershell -File scripts\ui-snap.ps1 -Out shot.png`.
+
 ## Test
 
 ```powershell

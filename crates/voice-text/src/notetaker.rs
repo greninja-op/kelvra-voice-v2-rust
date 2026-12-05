@@ -269,25 +269,10 @@ impl NotetakerEngine {
     }
 }
 
+/// A new install starts with no notes. (Python seeded a demo note; the Rust app does not
+/// show made-up meeting content.)
 fn sample_notes() -> Vec<Value> {
-    vec![json!({
-        "id": "note_sample_1",
-        "title": "Voice Architecture & Engine Sync",
-        "created_at": now_secs() as i64 - 3600,
-        "duration_sec": 420,
-        "summary": "Reviewed Groq Cloud LPU latency optimizations and Wispr Flow sidebar parity. Confirmed sub-300ms turnaround on whisper-large-v3-turbo.",
-        "points": [
-            "Groq Whisper turbo engine yields 657ms live turnaround on local audio buffers",
-            "Wispr Flow UI parity requires 8 core views: Dictation, Notetaker, Insights, Dictionary, Snippets, Style, Transforms, Scratchpad",
-            "Air-gap privacy mode safely restricts audio egress when cloud credentials are unconfigured",
-        ],
-        "action_items": [
-            {"text": "Integrate rate-limit headers in HUD status badge", "done": true},
-            {"text": "Add 7-day activity bar chart to Insights view", "done": true},
-            {"text": "Deploy Notetaker and Transforms endpoints", "done": false},
-        ],
-        "transcript": "Okay, let's review the voice architecture. We've verified Groq Whisper is achieving sub-second speech recognition. Next step is building out the Wispr Flow UI options so the left menu bar has all 8 intended capabilities.",
-    })]
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -338,9 +323,7 @@ mod tests {
         let eng = engine(dir.path(), None, dead_url());
         let path = dir.path().join(NOTES_FILE_NAME);
         assert!(path.exists());
-        let notes = eng.list_notes();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0]["id"], "note_sample_1");
+        assert!(eng.list_notes().is_empty());
 
         let req: NoteSaveRequest = serde_json::from_value(json!({"title": "T", "summary": "S"})).unwrap();
         let m = req.to_map();
@@ -356,14 +339,14 @@ mod tests {
         let mut upd = saved.as_object().unwrap().clone();
         upd.insert("title".into(), json!("T2"));
         eng.save_note_entry(upd);
-        assert_eq!(eng.list_notes().len(), 2);
+        assert_eq!(eng.list_notes().len(), 1);
         assert_eq!(eng.get_note(&id).unwrap()["title"], "T2");
 
         let reloaded = engine(dir.path(), None, dead_url());
-        assert_eq!(reloaded.list_notes().len(), 2);
+        assert_eq!(reloaded.list_notes().len(), 1);
         assert!(reloaded.delete_note_entry(&id));
         assert!(!reloaded.delete_note_entry(&id));
-        assert_eq!(engine(dir.path(), None, dead_url()).list_notes().len(), 1);
+        assert!(engine(dir.path(), None, dead_url()).list_notes().is_empty());
     }
 
     #[tokio::test]

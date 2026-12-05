@@ -13,12 +13,6 @@ use std::time::Duration;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::oneshot;
 
-/// Host the window connects to. The server binds `cfg.host` (default
-/// 0.0.0.0, as in the Python service, so the mobile app can reach it).
-fn local_url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/")
-}
-
 /// True when something on `port` answers `/api/health` like Kelvra Voice.
 fn existing_voice_server(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
@@ -39,6 +33,39 @@ fn existing_voice_server(port: u16) -> bool {
 
 struct ServerHandle {
     shutdown: Option<oneshot::Sender<()>>,
+}
+
+/// Paint the Windows 11 title bar with the app canvas colour so it reads as part of the
+/// app. Keeps the native min/max/close buttons. Older Windows ignores these attributes.
+#[cfg(windows)]
+fn style_titlebar(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    };
+    // COLORREF is 0x00BBGGRR.
+    let canvas: u32 = 0x0024_2626; // #262624
+    let cream: u32 = 0x00EA_F1F5; // #F5F1EA
+    let Ok(raw) = window.hwnd() else { return };
+    let hwnd = HWND(raw.0);
+    for (attr, value) in [
+        (DWMWA_CAPTION_COLOR, canvas),
+        (DWMWA_BORDER_COLOR, canvas),
+        (DWMWA_TEXT_COLOR, cream),
+    ] {
+        let result = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attr,
+                &value as *const u32 as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        match result {
+            Ok(()) => tracing::info!("titlebar attribute {:?} set to {:#08x}", attr, value),
+            Err(e) => tracing::warn!("titlebar attribute {:?} not applied: {e}", attr),
+        }
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -83,16 +110,23 @@ fn main() -> anyhow::Result<()> {
         tracing::info!("Kelvra Voice server started on port {port}.");
     }
 
-    let url = local_url(port);
+    // The HUD is bundled into the app (frontendDist = ui/), as in KELVRA Bench. It reaches the
+    // in-process server through window.KELVRA_BASE, which the page reads before any script runs.
+    let base_init = format!("window.KELVRA_BASE = 'http://127.0.0.1:{port}';");
     tauri::Builder::default()
         .manage(std::sync::Mutex::new(ServerHandle { shutdown: shutdown_tx }))
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .initialization_script(&base_init)
                 .title("Kelvra Voice")
-                .inner_size(1280.0, 840.0)
+                .inner_size(1280.0, 800.0)
                 .min_inner_size(900.0, 620.0)
+                .maximized(true)
                 .resizable(true)
+                .background_color(tauri::window::Color(0x26, 0x26, 0x24, 0xFF))
                 .build()?;
+            #[cfg(windows)]
+            style_titlebar(&window);
             Ok(())
         })
         .build(tauri::generate_context!())?

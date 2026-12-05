@@ -252,7 +252,11 @@ pub fn router(state: Arc<AppState>) -> Router {
     let static_dir = state.config.paths.static_dir.clone();
     let mut app = api;
     if static_dir.is_dir() {
-        app = app.route("/", get(index)).nest_service("/static", ServeDir::new(&static_dir));
+        app = app
+            .route("/", get(index))
+            .nest_service("/static", ServeDir::new(&static_dir))
+            .nest_service("/css", ServeDir::new(static_dir.join("css")))
+            .nest_service("/js", ServeDir::new(static_dir.join("js")));
     }
     app.fallback(not_found)
         .layer(axum::middleware::map_response(method_not_allowed_json))

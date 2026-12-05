@@ -465,7 +465,7 @@ class EchoScribeApp {
     }
 
     this.liveStreamingTurn.style.display = "flex";
-    this.liveTranscriptText.innerHTML = `<span class="listening-live-hint" style="color: var(--text-tertiary); font-style: italic; display: inline-flex; align-items: center; gap: 6px;"><span class="status-dot" style="color: var(--color-success-dot);">●</span> Listening to microphone... speak clearly</span>`;
+    this.liveTranscriptText.innerHTML = `<span class="listening-live-hint" style="color: var(--text-tertiary); font-style: italic; display: inline-flex; align-items: center; gap: 6px;"><span class="status-dot" style="color: var(--color-success-dot);">●</span> Listening</span>`;
     this.liveReplacementsContainer.innerHTML = "";
     this.liveStreamMeta.innerText = `Recording · Tone: ${this.activeTone}`;
 
@@ -680,8 +680,8 @@ class EchoScribeApp {
     }
 
     // Indicate processing to the user
-    this.liveStreamMeta.innerText = "Transcribing with OpenAI Whisper...";
-    this.liveTranscriptText.innerHTML = `<span style="color: var(--accent-coral); font-family: var(--font-mono); font-size: 12px; display: inline-flex; align-items: center; gap: 6px;"><span class="status-dot" style="color: var(--accent-coral);">●</span> Transcribing audio with OpenAI Whisper (base.en)...</span>`;
+    this.liveStreamMeta.innerText = "Transcribing";
+    this.liveTranscriptText.innerHTML = `<span style="color: var(--accent-coral); font-family: var(--font-mono); font-size: 12px; display: inline-flex; align-items: center; gap: 6px;"><span class="status-dot" style="color: var(--accent-coral);">●</span> Transcribing</span>`;
 
     const finalizeAndTranscribe = async () => {
       try {
@@ -1204,9 +1204,12 @@ class EchoScribeApp {
   async openSettingsArtifact() {
     this.currentArtifactType = "settings";
     this.artifactTitle.innerText = "Settings";
-    this.artifactBadge.innerText = "· CONFIG";
+    this.artifactBadge.innerText = "";
+    this.artifactBadge.style.display = "none";
+    if (this.btnArtifactCopy) this.btnArtifactCopy.style.display = "none";
     if (this.artifactViewToggle) this.artifactViewToggle.style.display = "none";
     this.rightPanel.classList.add("open");
+    this.mountPanelHeader(true);
     await this.renderSettingsContent();
   }
 
@@ -1214,12 +1217,26 @@ class EchoScribeApp {
     this.currentArtifactType = "dictionary";
     this.artifactTitle.innerText = "Personal Dictionary";
     this.artifactBadge.innerText = "· DICT";
+    this.artifactBadge.style.display = "";
+    if (this.btnArtifactCopy) this.btnArtifactCopy.style.display = "";
     if (this.artifactViewToggle) this.artifactViewToggle.style.display = "flex";
     this.rightPanel.classList.add("open");
+    this.mountPanelHeader(true);
     this.renderDictionaryContent();
   }
 
+  // The right panel's header lives in the top bar while the panel is open.
+  mountPanelHeader(show) {
+    // The header stays inside the rounded panel, at its top edge.
+    const header = this.rightPanel?.querySelector(".artifact-header");
+    if (!header || !show) return;
+    if (header.parentElement !== this.rightPanel || this.rightPanel.firstElementChild !== header) {
+      this.rightPanel.insertBefore(header, this.rightPanel.firstChild);
+    }
+  }
+
   closeArtifact() {
+    this.mountPanelHeader(false);
     this.rightPanel.classList.remove("open", "fullscreen");
   }
 
@@ -2256,7 +2273,7 @@ class EchoScribeApp {
   handlePaletteAction(action, val) {
     if (action === "set-tone" && val) {
       this.activeTone = val;
-      this.currentToneLabel.innerText = `Tone: ${val.charAt(0).toUpperCase() + val.slice(1)}`;
+      if (this.currentToneLabel) this.currentToneLabel.innerText = `Tone: ${val.charAt(0).toUpperCase() + val.slice(1)}`;
       this.toneSwitcher?.querySelectorAll(".tone-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.getAttribute("data-tone") === val);
       });
@@ -2266,7 +2283,7 @@ class EchoScribeApp {
       this.commitTranscriptTurn(`Snippet Expansion [${val}]`);
     } else if (action === "toggle-local-only") {
       this.localOnly = !this.localOnly;
-      this.currentEgressLabel.innerText = this.localOnly ? "0 bytes egress (Air-Gapped)" : "Cloud Fallback Allowed";
+      if (this.currentEgressLabel) this.currentEgressLabel.innerText = this.localOnly ? "On device" : "Cloud allowed";
     }
     this.closePalette();
   }
@@ -2348,13 +2365,14 @@ class EchoScribeApp {
 
   renderNotesList(filterText = "") {
     if (!this.notetakerNotesList) return;
+    document.getElementById("notetakerDetailPane")?.classList.toggle("is-empty", !this.activeNote);
     const filter = filterText.toLowerCase().trim();
     const filtered = this.savedNotes.filter(n => 
       !filter || (n.title && n.title.toLowerCase().includes(filter)) || (n.summary && n.summary.toLowerCase().includes(filter))
     );
 
     if (filtered.length === 0) {
-      this.notetakerNotesList.innerHTML = `<div style="padding: 16px; text-align: center; color: var(--text-tertiary); font-size: 12px;">No meeting notes found</div>`;
+      this.notetakerNotesList.innerHTML = `<div class="note-list-empty">${filter ? "No matching notes" : "No notes yet"}</div>`;
       return;
     }
 
@@ -2596,6 +2614,19 @@ class EchoScribeApp {
   }
 
   // --- DICTIONARY CONTROLLER ---
+  // loadDictionaryView called this method, but it was never defined, so the
+  // Dictionary page threw before rendering and always showed an empty table.
+  async fetchDictionaryData() {
+    try {
+      const res = await fetch("/api/dictionary/entries");
+      if (!res.ok) return;
+      const data = await res.json();
+      this.dictionaryData = (data && data.words && typeof data.words === "object") ? data.words : {};
+    } catch (e) {
+      console.warn("Failed to load dictionary:", e);
+    }
+  }
+
   async loadDictionaryView() {
     await this.fetchDictionaryData();
     this.renderDictionaryViewTable();
